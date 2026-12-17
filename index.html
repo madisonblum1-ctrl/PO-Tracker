@@ -54,6 +54,19 @@ summary{cursor:pointer;font-weight:600}
 .peekFlags,.peekDates{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .peekDates span{flex:1;color:#586878;font-size:13px;min-width:80px}
 .peekDates b{display:block;color:#253846;font-weight:600}
+#paperPanel{margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:10px}
+#paperPanel h3{margin:0 0 8px}
+#paperPanel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font:inherit}
+#mailDrop{margin:8px 0;padding:10px;font-size:14px}
+#mailDrop button{margin:4px}
+#paperEditor label{margin:10px 0}
+#paperEditor fieldset{border:1px solid var(--line);max-height:170px;overflow:auto;min-width:0;overflow-wrap:anywhere}
+#paperEditor,#paperPanel{overflow-wrap:anywhere}
+.paperButtons{flex-wrap:wrap}
+#paperError{color:#a42025}
+#list .mailHover td,#mailDrop.mailHover{background:#dcf4e9;box-shadow:inset 0 2px var(--green)}
+#controls select{max-width:100%}
+.mailHint{margin:0 20px 12px}
 </style>
 <header><div class=bar><div class=brand><svg width=36 height=38 viewBox="0 0 36 38"><path fill="#087456" d="M2 9 18 1l16 8-16 8zM2 13l16 8 16-8v7l-16 8-16-8z"/><path fill="#54b986" d="m2 24 16 8 16-8v6l-16 8-16-8z"/></svg>PO Tracker</div><div class=profile><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="7" r="4"/><path d="M3 21a9 8 0 0 1 18 0"/></svg><label for="users">Users</label><select id="users" onchange="switchBuyer(this.value)"></select></div><nav id=nav></nav><div class="right site row" id=site></div></div></header>
 <main><div id=top></div><section class=white><div id=controls></div><div class=scroll id=list></div><div id=bottom></div></section><footer class="row between muted" id=foot></footer></main>
@@ -102,6 +115,43 @@ summary{cursor:pointer;font-weight:600}
   <button class="primary" autofocus onclick="$('storageNotice').close()">Return to this tab</button>
   <button onclick="if(confirm('Reload the latest saved data and discard any unsaved edits in this tab?'))location.reload()">Reload latest data</button>
  </div>
+</dialog>
+<dialog id="paperEditor" aria-labelledby="paperTitle">
+ <form id="paperForm">
+  <h2 id="paperTitle">Review correspondence</h2>
+  <p id="paperContext"></p>
+  <fieldset id="paperScope"><legend>Apply to checked items only · same supplier</legend></fieldset>
+  <label>What happened?
+   <select id="paperKind" onchange="paperMode()">
+    <option value="archive">Archive only · no tracking changes</option>
+    <option value="reply">Supplier replied</option>
+    <option value="sent">Follow-up sent</option>
+   </select>
+  </label>
+  <label id="whoLabel"><span>From</span><input id="paperWho" required maxlength="160"></label>
+  <label>Message date and time (device time)<input type="datetime-local" id="paperWhen" required step="1"></label>
+  <small id="paperSource"></small>
+  <label>Message text · remove sensitive or unrelated content<textarea id="paperText" rows="5"></textarea></label>
+  <button type="button" class="plain" onclick="suggestExcerpt()">Use first unquoted excerpt</button>
+  <label>Short summary or change note<textarea id="paperSummary" required maxlength="240" rows="2"></textarea></label>
+  <small>Review the excerpt. Quoted messages do not establish a new reply.</small>
+  <div id="paperUpdate" hidden>
+   <label>Source system update
+    <select id="paperAction" onchange="paperMode()">
+     <option value="none">No update needed</option>
+     <option value="date">Promise date needs updating</option>
+     <option value="note">Other change needs updating</option>
+    </select>
+   </label>
+   <label id="paperDateLabel" hidden>Confirmed proposed promise date<input id="paperDate" type="date"></label>
+   <small id="paperRule"></small>
+  </div>
+  <small>Up to 32,000 characters per message. Each checked item retains a copy. All paper trails share a 750,000-character limit including entry details.</small>
+  <p>Only the reviewed text and entry details are kept in this browser. Backups include this text. Anyone using this tracker here may read it. No email will be sent.</p>
+  <label><input id="paperConfirm" required type="checkbox"> I verified the sender, message time, summary, update and selected items.</label>
+  <p role="alert" id="paperError"></p>
+  <div class="actions row"><button type="button" onclick="$('paperEditor').close()">Cancel</button><button class="primary right">Save entry</button></div>
+ </form>
 </dialog>
 <script>
 const $=id=>document.getElementById(id),paths={
@@ -222,13 +272,15 @@ updateUsers()
 let rows=open().filter(belongsToBuyer),tabs=['Purchase orders','Follow-ups','Import history','Diagnostics'],count=countPOs(rows.filter(due))
 $('nav').innerHTML=tabs.map((x,i)=>btn(x,['orders','bell','history','search'][i],i===3?'startDiagnostics()':'reset('+i+')',view===i?'active':'')).join('')
 $('top').innerHTML='<div class="row heading between"><div><div class=row><h1>'+tabs[view]+'</h1>'+(db.demo?'<span class="pill gray">Sample data</span>':'')+'</div><p>'+[db.log.length?'Last import · '+fmt(db.log[0].date):'Track delivery dates and supplier commitments.',count+' POs due now · Select an order to record contact or reschedule.', 'Review uploads saved in this browser.'][view]+'</p></div><div class="row reportActions">'+(view===0?btn('Clear data','','confirmClear()','danger'):'')+btn('Export CSV','download','csvOut()')+btn('Import Excel','upload',"$('file').click()",'primary')+'</div></div>'+
-(view===0?'<div class=metrics>'+[['Open POs',countPOs(rows),'box','good',''],['Overdue',countPOs(rows.filter(r=>state(r)===1)),'clock','red',1],['At risk',countPOs(rows.filter(r=>[2,4].includes(state(r)))),'alert','amber','risk'],['Follow-ups due',count,'bell','blue','due']].map(([l,n,i,c,f])=>'<button class="white metric '+(filter&&filter==f?'sel':'')+'" onclick="reset(0,\''+(f==filter?'':f)+'\')"><span>'+l+'<b>'+n+'</b></span><span class="icon '+c+'">'+ic(i,24)+'</span></button>').join('')+'</div><div class="drop row" id=drop onclick="$(\'file\').click()"><svg width=42 height=46 viewBox="0 0 42 46"><path d="M10 2h20l10 10v31H10z" fill="white" stroke="#42a27b" stroke-width="2"/><path d="M30 2v11h10M20 19h14m-14 6h14m-14 6h14m-6-12v17" stroke="#6cb995" stroke-width="2" fill="none"/><rect y="14" width="23" height="23" rx="4" fill="#087654"/><path d="M7 20l9 11m0-11L7 31" stroke="white" stroke-width="2.6"/></svg><div><b>Drop one PO report here</b><small>Excel (.xlsx, .xlsm) or CSV · Review, then choose Import to save</small></div><button class=right>Browse files</button></div>':'')
-$('controls').innerHTML=view===2?'':'<div class="toolbar row"><div class=search>'+ic('search')+'<input id=q placeholder="Search PO, supplier or item" aria-label="Search orders" value="'+esc(query)+'" oninput="query=this.value;page=0;table()"></div><select class=right aria-label="Status" onchange="filter=this.value;page=0;render()">'+opt('',view?'All follow-ups':'All open statuses',filter)+opt('due','Follow-ups due',filter)+opt('risk','At risk or missed',filter)+opt('blank','No promise date',filter)+opt('rental','Rental POs',filter)+opt('repair','Repair POs',filter)+labels.map((l,i)=>view&&i===5?'':opt(i,l,filter)).join('')+'</select></div>'
-$('foot').innerHTML='<span>Saved in this browser only · Central time · Backups include all buyers</span><div class=row>'+btn('Backup','download','backUp()','plain')+btn('Restore','history',"$('file').click()",'plain')+btn('Help','','help()','plain')+'</div>';table()}
+(view===0?'<div class=metrics>'+[['No promise date',countPOs(rows.filter(r=>!r.promise)),'box','good','blank'],['Overdue',countPOs(rows.filter(r=>state(r)===1)),'clock','red',1],['At risk',countPOs(rows.filter(r=>[2,4].includes(state(r)))),'alert','amber','risk'],['Follow-ups due',count,'bell','blue','due']].map(([l,n,i,c,f])=>'<button class="white metric '+(filter&&filter==f?'sel':'')+'" onclick="reset(0,\''+(f==filter?'':f)+'\')"><span>'+l+'<b>'+n+'</b></span><span class="icon '+c+'">'+ic(i,24)+'</span></button>').join('')+'</div><div class="drop row" id=drop onclick="$(\'file\').click()"><svg width=42 height=46 viewBox="0 0 42 46"><path d="M10 2h20l10 10v31H10z" fill="white" stroke="#42a27b" stroke-width="2"/><path d="M30 2v11h10M20 19h14m-14 6h14m-14 6h14m-6-12v17" stroke="#6cb995" stroke-width="2" fill="none"/><rect y="14" width="23" height="23" rx="4" fill="#087654"/><path d="M7 20l9 11m0-11L7 31" stroke="white" stroke-width="2.6"/></svg><div><b>Drop one PO report here</b><small>Excel (.xlsx, .xlsm) or CSV · Review, then choose Import to save</small></div><button class=right>Browse files</button></div>':'')
+$('controls').innerHTML=view===2?'':'<div class="toolbar row"><div class=search>'+ic('search')+'<input id=q placeholder="Search PO, supplier or item" aria-label="Search orders" value="'+esc(query)+'" oninput="query=this.value;page=0;table()"></div><select class=right aria-label="Status" onchange="filter=this.value;page=0;render()">'+(['blank','risk','1'].includes(filter)?opt(filter,'Top filter · '+({blank:'No promise date',risk:'At risk','1':'Overdue'})[filter],filter).replace('<option','<option hidden disabled'):'')+opt('',view?'All follow-ups':'All open POs',filter)+opt('waiting','Awaiting supplier reply',filter)+opt('due','Follow-ups due',filter)+opt('repair','Repair POs',filter)+opt('rental','Rental POs',filter)+opt('update','Supplier replied / update needed',filter)+(view?'':'<optgroup label="History">'+opt('5','Closed',filter)+'</optgroup>')+'</select></div><small class=mailHint>Drop an .eml or .txt file on a PO row, or open the PO to paste a message.</small>'
+$('foot').innerHTML='<span>Saved in this browser only · Central time · Backups include all buyers and saved email text</span><div class=row>'+btn('Backup','download','backUp()','plain')+btn('Restore','history',"$('file').click()",'plain')+btn('Help','','help()','plain')+'</div>';table()}
 let columnFilters={}
 function matchesQuick(r){
  switch(filter){
  case '':return true
+ case 'waiting':return awaitingReply(r)
+ case 'update':return paperOf(r).some(needsUpdate)
  case 'due':return due(r)
  case 'risk':return [2,4].includes(state(r))
  case 'blank':return !r.promise
@@ -296,7 +348,7 @@ function searchColumn(input){
 }
 function visible(){
 let terms=Object.entries(columnFilters).map(([k,v])=>[k,v.trim().toLowerCase()]).filter(([,v])=>v)
-let items=db.rows.filter(r=>(filter==='5'?r.closed:!r.closed)&&(!view||view===2||r.follow)&&belongsToBuyer(r)&&[r.po,r.line,r.supplier,r.item].join(' ').toLowerCase().includes(query.toLowerCase())&&matchesQuick(r)&&terms.every(([k,v])=>columnValue(r,k).toLowerCase().includes(v)))
+let items=db.rows.filter(r=>(filter==='5'?r.closed:!r.closed)&&(!view||view===2||r.follow||filter==='waiting'||filter==='update')&&belongsToBuyer(r)&&[r.po,r.line,r.supplier,r.item].join(' ').toLowerCase().includes(query.toLowerCase())&&matchesQuick(r)&&terms.every(([k,v])=>columnValue(r,k).toLowerCase().includes(v)))
 let k=sort||(view===1?'follow':'need');return items.sort((a,b)=>sortDirection*(k==='status'?state(a)-state(b):String(a[k]||'').localeCompare(b[k]||'','en',{numeric:true})))}
 const countPOs=rows=>new Set(rows.map(r=>r.po)).size
 const lineOrder=(a,b)=>String(a.line||'').localeCompare(b.line||'','en',{numeric:true})
@@ -447,7 +499,7 @@ if(view===2)return '<tr>'+[r.name,fmt(r.date),r.added,r.updated,r.closed].map(x=
 return orderRow(r)}).join('')
 $('bottom').innerHTML='<div class="row foot muted">'+(a.length?page*10+1+'–'+Math.min(a.length,page*10+10)+' of ':'')+a.length+(view===2?' imports':' POs')+(Object.values(columnFilters).some(v=>v.trim())?btn('Clear column filters','','columnFilters={};page=0;table()','plain'):'')+'<button class=right aria-label=Previous '+(!page?'disabled':'')+' onclick="page--;table()">'+ic('prev')+'</button><button aria-label=Next '+(page*10+10>=a.length?'disabled':'')+' onclick="page++;table()">'+ic('next')+'</button></div>'}
 function modal(title,body){dismissPreview();$('modal').innerHTML='<div class="row between"><h2>'+esc(title)+'</h2><button class=plain aria-label=Close onclick="$(\'modal\').close()">'+ic('close')+'</button></div>'+body+'<p id=error role=alert></p>';$('modal').showModal()}
-function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Hover for 1.5 seconds or choose Preview to see item dates. The warning triangle counts open items with delivery issues or due follow-ups when two or more need attention. Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Change history shows promise changes and dates logged with Log contact. Backups keep the full activity, including contact updates. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
+function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Hover for 1.5 seconds or choose Preview to see item dates. The warning triangle counts open items with delivery issues or due follow-ups when two or more need attention. Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Drop one .eml or .txt onto a PO row or use Paper trail in its details. Review and confirm entries before saving. Awaiting supplier reply tracks sent follow-ups until a newer reply on that item. Change history shows promise changes, confirmed supplier summaries and logged follow-ups. Backups keep the full activity, including contact updates. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
 const field=(id,l,v,t='text')=>'<label>'+l+'<input id="'+id+'" type="'+t+'" value="'+esc(v)+'"></label>'
 const activityTime=new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Chicago'})
 const shortText=value=>String(value).length>100?String(value).slice(0,99)+'…':String(value)
@@ -511,6 +563,9 @@ function promiseSummary(event){
 function historyPanel(row){
  const timeline=[]
  for(const item of orderItems(row.po)){
+  for(const entry of paperOf(item)){
+   if(entry.kind!=='archive')timeline.push({at:Date.parse(entry.at),line:item.line,contact:entry.kind==='sent',reply:entry.kind==='reply'?entry.summary:''})
+  }
   for(const event of item.activity||[]){
    const promise=promiseSummary(event)
    const contact=event.source==='Follow-up'
@@ -519,15 +574,227 @@ function historyPanel(row){
  }
  const events=timeline.sort((a,b)=>b.at-a.at).map(e=>`<article>
   <small>${activityTime.format(e.at)}</small>
-  <strong>${e.line?'Line '+esc(e.line)+' · ':''}${e.contact?'Follow-up logged':esc(e.promise)}</strong>
+  <strong>${e.line?'Line '+esc(e.line)+' · ':''}${e.reply?'Supplier reply':e.contact?'Follow-up logged':esc(e.promise)}</strong>
+  ${e.reply?'<div>'+esc(e.reply)+'</div>':''}
   ${e.contact&&e.promise?'<div>'+esc(e.promise)+'</div>':''}
  </article>`).join('')
- return '<aside id="activity"><h3>Change history</h3><small>Central time · Newest first</small>'+(events||'<p>No promise changes or logged follow-ups yet.</p>')+'</aside>'
+ return '<aside id="activity"><h3>Change history</h3><small>Central time · Newest first</small>'+(events||'<p>No promise changes, replies or logged follow-ups yet.</p>')+'</aside>'
+}
+// Paper trail entries belong to individual lines. Legacy contact events have no direction.
+const paperLimit=750000
+const paperOf=row=>row.paper||[]
+const needsUpdate=e=>e.kind==='reply'&&e.action!=='none'&&!e.reflected
+function awaitingReply(row){
+ let sent=0,reply=0
+ for(const e of paperOf(row)){
+  if(e.supplier!==row.supplier)continue
+  if(e.kind==='sent')sent=Math.max(sent,Date.parse(e.at))
+  if(e.kind==='reply')reply=Math.max(reply,Date.parse(e.at))
+ }
+ return sent>0&&sent>=reply
+}
+function validPaper(rows){
+ let size=0
+ return rows.every(r=>{
+  if(r.paper===undefined)return true
+  if(!Array.isArray(r.paper))return false
+  size+=JSON.stringify(r.paper).length
+  return size<=paperLimit&&r.paper.every(e=>e&&['sent','reply','archive'].includes(e.kind)&&
+   ['date','note','none'].includes(e.action)&&['supplier','who','source','summary','text','at','date'].every(k=>typeof e[k]==='string')&&
+   e.text.length<=32000&&e.summary.length<=240&&Number.isFinite(Date.parse(e.at))&&
+   (e.action!=='date'||(/^\d{4}-\d{2}-\d{2}$/.test(e.date)&&dateVal(e.date)===e.date))&&
+   (!e.reflected||typeof e.reflected==='string'&&Number.isFinite(Date.parse(e.reflected))))
+ })
+}
+function paperPanel(i){
+ const row=db.rows[i],entries=paperOf(row)
+ const list=entries.map((e,j)=>`<details>
+  <summary>${activityTime.format(Date.parse(e.at))} · ${esc({sent:'Follow-up sent',reply:'Supplier reply',archive:'Archived'}[e.kind])} · ${esc(e.summary)}</summary>
+  <small>${esc(e.supplier)} · ${esc(e.who)} · ${esc(e.source)}</small>
+  ${e.date?'<p>Proposed promise · '+fmt(e.date)+'</p>':''}
+  ${e.reflected?'<small>Reflected · '+activityTime.format(Date.parse(e.reflected))+'</small>':''}
+  ${needsUpdate(e)?(e.action==='note'?btn('Mark reflected','','markReflected('+i+','+j+')'):'<p>Waiting for a matching promise in a saved import.</p>'):''}
+  <pre>${esc(e.text)}</pre></details>`).join('')
+ return `<div id="paperPanel">
+  <div id="paperSaved" role="status"></div><h3>Paper trail · ${row.line?'Line '+esc(row.line):'Unnumbered item'}</h3>
+  ${awaitingReply(row)?'<span class="pill amber">Awaiting supplier reply</span>':''}
+  ${entries.some(needsUpdate)?'<span class="pill red">Update needed</span>':''}
+  <div id="mailDrop" class="drop" data-index="${i}" onclick="document.getElementById('mailFile').click()">
+   Drop an .eml or .txt here · 512 KB max
+   <button type="button">Browse email</button>
+  </div>
+  <input hidden type="file" id="mailFile" accept=".eml,.txt" onchange="readPaper(${i},Array.from(this.files));this.value=''">
+  <div class="row paperButtons">${btn('Paste message','','reviewPaper('+i+')')}${btn('Log follow-up sent','','reviewPaper('+i+',null,true)')}</div>
+  <small>Only log a message already sent. Drafts and Log contact do not start reply tracking. Times below are Central.</small>
+  ${list||'<small>No saved correspondence on this item.</small>'}
+ </div>`
+}
+async function persistPaper(rows,i){
+ if(!validPaper(rows))return storageWarning('Paper trail limit reached. Nothing was saved. Shorten the text or select fewer items.')
+ if(!await writeTracker({...db,rows}))return false
+ $('paperPanel').outerHTML=paperPanel(i)
+ $('activity').outerHTML=historyPanel(db.rows[i])
+ render()
+ return true
+}
+async function markReflected(i,j){
+ if(!confirm('Have you checked the source system and verified this change for this item?'))return
+ const rows=db.rows.slice(),paper=rows[i].paper.slice()
+ if(!needsUpdate(paper[j])||paper[j].action!=='note')return
+ paper[j]={...paper[j],reflected:new Date().toISOString()}
+ rows[i]={...rows[i],paper}
+ await persistPaper(rows,i)
+}
+let paperIndex,paperSource
+function paperMode(){
+ const kind=$('paperKind').value,action=$('paperAction').value
+ $('paperUpdate').hidden=kind!=='reply'
+ $('paperDateLabel').hidden=kind!=='reply'||action!=='date'
+ $('paperDate').required=!$('paperDateLabel').hidden
+ $('paperDate').disabled=$('paperDateLabel').hidden
+ $('paperText').required=kind!=='sent'
+ $('whoLabel').firstElementChild.textContent=kind==='reply'?'Supplier who replied':kind==='sent'?'Sent by':'From'
+ $('paperRule').textContent=action==='date'?'Only a saved report with this promise for this item and supplier clears the flag. This will not edit the tracker date.':action==='note'?'Describe the change above. Mark reflected after checking the source system.':''
+}
+function suggestExcerpt(){
+ const excerpt=$('paperText').value.split(/^(?:\s*>|On .+wrote:|From:|--+\s*Original Message)/im)[0]
+ $('paperSummary').value=excerpt.trim().replace(/\s+/g,' ').slice(0,180)
+ $('paperConfirm').checked=false
+}
+function localInput(date){
+ return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19)
+}
+function reviewPaper(i,message=null,sent=false){
+ const row=db.rows[i]
+ paperIndex=i
+ paperSource=message?.source||(sent?'Manual log':'Pasted text')
+ $('paperForm').reset()
+ $('paperError').textContent=''
+ $('paperContext').textContent='PO '+row.po+' · '+row.supplier+(orderItems(row.po).some(r=>r.supplier!==row.supplier)?' · For another supplier, cancel and select its line first.':'')
+ $('paperScope').innerHTML='<legend>Apply to checked items only · same supplier</legend>'+db.rows.map((r,j)=>
+  r.po===row.po&&belongsToBuyer(r)&&r.supplier===row.supplier?
+  `<label><input type="checkbox" value="${j}" ${j===i?'checked':''}> ${r.line?'Line '+esc(r.line):'Unnumbered'} · ${esc(r.item||'—')}${r.closed?' (closed)':''}</label>`:'').join('')
+ $('paperKind').value=sent?'sent':'archive'
+ $('paperWho').value=message?.from||''
+ $('paperWhen').value=message?.date?localInput(message.date):sent?localInput(new Date()):''
+ $('paperSource').textContent='Source · '+paperSource
+ $('paperText').value=message?.text||''
+ suggestExcerpt()
+ paperMode()
+ $('paperEditor').showModal()
+ $('paperEditor').scrollTop=0
+}
+$('paperForm').oninput=e=>{if(e.target!==$('paperConfirm'))$('paperConfirm').checked=false}
+$('paperForm').onsubmit=async event=>{
+ event.preventDefault()
+ const fail=msg=>$('paperError').textContent=msg
+ const chosen=Array.from($('paperScope').querySelectorAll('input:checked'),el=>Number(el.value))
+ const kind=$('paperKind').value,action=kind==='reply'?$('paperAction').value:'none'
+ const at=new Date($('paperWhen').value)
+ if(!chosen.length)return fail('Select at least one item.')
+ if(chosen.length>20)return fail('Select up to 20 items at a time.')
+ if(!Number.isFinite(at.getTime())||at.getTime()>Date.now())return fail('Check the message time. Future events cannot be logged.')
+ const entry={kind,action,at:at.toISOString(),supplier:db.rows[paperIndex].supplier,source:paperSource,
+  who:$('paperWho').value.trim(),summary:$('paperSummary').value.trim(),text:$('paperText').value.trim(),
+  date:action==='date'?$('paperDate').value:''}
+ if(!entry.who||!entry.summary||(!entry.text&&kind!=='sent'))return fail('Fill in the sender, summary and message text.')
+ if(entry.text.length>32000)return fail('Keep up to 32,000 characters. Remove unnecessary quoted text.')
+ if(action==='date'&&!/^\d{4}-\d{2}-\d{2}$/.test(entry.date))return fail('Check the proposed promise date.')
+ const rows=db.rows.slice()
+ for(const i of chosen){
+  const r=rows[i]
+  const paper=[entry,...paperOf(r)].sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))
+  rows[i]={...r,paper}
+ }
+ if(await persistPaper(rows,paperIndex)){
+  $('paperEditor').close()
+  $('paperSaved').textContent='Saved to '+chosen.length+(chosen.length===1?' item.':' items.')+(chosen.includes(paperIndex)?'':' Select a checked line to view it.')
+ }
+}
+$('paperEditor').onclose=()=>{$('paperForm').reset();$('paperScope').replaceChildren();$('paperSource').textContent=''}
+// Read only the first inline plain-text body. Never load links, HTML or attachments.
+function readEml(bytes){
+ let source=''
+ for(let i=0;i<bytes.length;i+=8192)source+=String.fromCharCode(...bytes.subarray(i,i+8192))
+ let parts=0,from='',date=null
+ function parse(raw,depth){
+  if(depth>5||++parts>60)throw Error('Email structure too complex.')
+  const split=raw.indexOf('\n\n')
+  if(split<0||split>32768)return ''
+  const headers=new Map()
+  for(const line of raw.slice(0,split).replace(/\n[ \t]+/g,' ').split('\n')){
+   const colon=line.indexOf(':')
+   if(colon>0)headers.set(line.slice(0,colon).toLowerCase(),line.slice(colon+1).trim())
+  }
+  if(!depth){
+   if(!['from','date','subject','content-type'].some(k=>headers.has(k)))return ''
+   from=(headers.get('from')||'').slice(0,160)
+   const headerDate=headers.get('date')||''
+   const parsed=/\d{4}.*\d:\d{2}.*(?:[+-]\d{4}|GMT|UTC)/i.test(headerDate)?Date.parse(headerDate):NaN
+   if(Number.isFinite(parsed))date=new Date(parsed)
+  }
+  const type=headers.get('content-type')||'text/plain'
+  const disposition=headers.get('content-disposition')||''
+  if(/^attachment/i.test(disposition)||/;\s*(file)?name\*?\s*=/i.test(disposition+';'+type))return ''
+  let body=raw.slice(split+2)
+  if(/^multipart\/(mixed|alternative|related)\b/i.test(type)){
+   const boundary=/;\s*boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(type)
+   if(!boundary)return ''
+   const marker='--'+(boundary[1]||boundary[2])
+   let part=null
+   for(const line of body.split('\n')){
+    if(line===marker||line===marker+'--'){
+     if(part){
+      const text=parse(part.join('\n'),depth+1)
+      if(text)return text
+     }
+     if(line!==marker)break
+     part=[]
+    }else if(part)part.push(line)
+   }
+   return ''
+  }
+  if(!/^text\/plain(?:;|\s|$)/i.test(type))return ''
+  const encoding=(headers.get('content-transfer-encoding')||'7bit').toLowerCase()
+  if(encoding==='base64')body=atob(body)
+  else if(encoding==='quoted-printable')body=body.replace(/=\n/g,'').replace(/=([0-9a-f]{2})/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)))
+  else if(!['7bit','8bit','binary'].includes(encoding))return ''
+  const charset=/;\s*charset\s*=\s*"?([^";\s]+)/i.exec(type)?.[1]||'utf-8'
+  return new TextDecoder(charset,{fatal:true}).decode(Uint8Array.from(body,c=>c.charCodeAt(0))).trim()
+ }
+ const text=parse(source.replace(/\r\n/g,'\n'),0)
+ return {text,from,date}
+}
+async function readPaper(i,files){
+ const file=files[0]
+ const hint='Use one .eml with a plain-text body or a UTF-8 .txt file, or choose Paste message. Outlook .msg and links are unsupported.'
+ if(files.length!==1||!(file instanceof File)||!/[.](eml|txt)$/i.test(file.name))return intakeWarning(hint)
+ if(file.size>524288)return intakeWarning('File exceeds 512 KB. Paste a shorter excerpt instead.')
+ $('reading').showModal()
+ let message
+ try{
+  const bytes=new Uint8Array(await file.arrayBuffer())
+  message=/\.eml$/i.test(file.name)?readEml(bytes):{text:new TextDecoder('utf-8',{fatal:true}).decode(bytes).trim()}
+  if(!message.text||message.text.includes('\0'))throw Error()
+ }catch{return intakeWarning('No readable plain text. '+hint)}
+ finally{$('reading').close()}
+ if(message.text.length>32000)return intakeWarning('Message exceeds 32,000 characters. Choose Paste message to keep a shorter excerpt.')
+ reviewPaper(i,{...message,source:file.name.slice(0,200)})
+}
+function droppedFiles(transfer){
+ const files=Array.from(transfer?.files||[])
+ const items=Array.from(transfer?.items||[]).filter(item=>item.kind==='file')
+ return !files.length||items.length>files.length?items.map(item=>item.getAsFile()):files
+}
+function mailTarget(e){
+ if(document.querySelector('dialog[open]:not(#modal)'))return null
+ if($('modal').open)return e.target.closest('#mailDrop')
+ return e.target.closest('#list tr[data-id]')
 }
 function validActivity(row){
  return row.activity===undefined||Array.isArray(row.activity)&&row.activity.every(e=>e&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at))&&typeof e.source==='string'&&typeof e.text==='string')
 }
-function detail(i){let r=db.rows[i];modal('PO '+r.po,'<div class="detailLayout"><section>'+itemPicker(r)+'<div class=notice>'+badge(r)+'<p>'+['Promised by the required date.','Need-by date has passed.','Promised '+Math.round((Date.parse(r.promise)-Date.parse(r.need))/86400000)+' days after need-by.','Request a confirmed delivery date.','Promised date has passed.','No active reminders.'][state(r)]+'</p></div><div class=grid>'+field('need','Need by',r.need,'date')+field('promise','Supplier promise',r.promise,'date')+field('follow','Next follow-up',r.follow,'date')+field('email','Supplier email',r.email,'email')+'</div><small>Save the supplier email here. Changing To in a draft affects that draft only.</small><label><input type=checkbox id=weekly '+(r.weekly?'checked':'')+'> Repeat weekly after recording contact</label><p>Last contact · '+fmt(r.last)+'</p><label>Notes<textarea id=notes rows=3>'+esc(r.notes)+'</textarea></label>'+(!r.closed?btn('Add next follow-up to calendar','calendar','calendarFile('+i+')','plain'):'')+(r.closed?'':'<label>Contact update (optional)<input id="outcome" maxlength="200" placeholder="Enter an outcome, then choose Log contact"></label>')+'<div class="actions row">'+mailButtons(i)+btn(r.closed?'Reopen':'Close line','','edit('+i+',1)','plain')+(!r.closed?btn('Log contact','','edit('+i+',2)'):'')+btn('Save','','edit('+i+',0)','primary right')+'</div></section>'+historyPanel(r)+'</div>')
+function detail(i){let r=db.rows[i];modal('PO '+r.po,'<div class="detailLayout"><section>'+itemPicker(r)+paperPanel(i)+'<div class=notice>'+badge(r)+'<p>'+['Promised by the required date.','Need-by date has passed.','Promised '+Math.round((Date.parse(r.promise)-Date.parse(r.need))/86400000)+' days after need-by.','Request a confirmed delivery date.','Promised date has passed.','No active reminders.'][state(r)]+'</p></div><div class=grid>'+field('need','Need by',r.need,'date')+field('promise','Supplier promise',r.promise,'date')+field('follow','Next follow-up',r.follow,'date')+field('email','Supplier email',r.email,'email')+'</div><small>Save the supplier email here. Changing To in a draft affects that draft only.</small><label><input type=checkbox id=weekly '+(r.weekly?'checked':'')+'> Repeat weekly after recording contact</label><p>Last contact · '+fmt(r.last)+'</p><label>Notes<textarea id=notes rows=3>'+esc(r.notes)+'</textarea></label>'+(!r.closed?btn('Add next follow-up to calendar','calendar','calendarFile('+i+')','plain'):'')+(r.closed?'':'<label>Contact update (optional)<input id="outcome" maxlength="200" placeholder="Enter an outcome, then choose Log contact"></label>')+'<div class="actions row">'+mailButtons(i)+btn(r.closed?'Reopen':'Close line','','edit('+i+',1)','plain')+(!r.closed?btn('Log contact','','edit('+i+',2)'):'')+btn('Save','','edit('+i+',0)','primary right')+'</div></section>'+historyPanel(r)+'</div>')
  const m=$('modal')
  m.dataset.changed='no'
  m.oninput=()=>m.dataset.changed='yes'
@@ -671,7 +938,7 @@ function calendarFile(i){let r=values(i);if(!r.follow||r.follow<today())return $
 let dt=r.follow.replaceAll('-',''),safe=x=>String(x||'').replace(/[^\w .-]/g,' ').slice(0,25),lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Purchasing//PO Tracker//EN','BEGIN:VEVENT','UID:'+crypto.randomUUID()+'@po.local','DTSTAMP:'+new Date().toISOString().replace(/[-:]/g,'').split('.')[0]+'Z','DTSTART:'+dt+'T090000','DTEND:'+dt+'T091500','SUMMARY:Follow up on PO '+safe(r.po)+' line '+safe(r.line).slice(0,12),'DESCRIPTION:'+safe(r.supplier)+' - Need by '+r.need,'BEGIN:VALARM','TRIGGER:PT0M','ACTION:DISPLAY','DESCRIPTION:Supplier follow-up','END:VALARM','END:VEVENT','END:VCALENDAR',''];download('PO-Follow-Up-'+dt+'.ics',lines.join('\r\n'),'text/calendar');$('error').textContent='Open the downloaded event in your calendar. This one-time reminder is separate from tracker edits.'}
 function download(name,data,type){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
 function confirmClear(){
- modal('Clear all tracker data?',`<p>This permanently removes all ${db.rows.length} lines for <strong>all buyers</strong> in this browser, including closed orders, notes, contact history, follow-ups, imports and your buyer selection.</p>
+ modal('Clear all tracker data?',`<p>This permanently removes all ${db.rows.length} lines for <strong>all buyers</strong> in this browser, including saved email text, closed orders, notes, contact history, follow-ups, imports and your buyer selection.</p>
  <p>Download a backup first if you might need these records. Buyer email templates are kept. Your original Excel files will stay unchanged.</p>
  <div class="actions row"><button onclick="$('modal').close()">Cancel</button><button onclick="backUp()">Backup</button><button class="danger right" onclick="clearTracker()">Clear all data</button></div>`)
 }
@@ -712,10 +979,10 @@ throw Error('Invalid date “'+x+'”. Use MM/DD/YYYY or YYYY-MM-DD.')}
 let specs={po:['PO number *','po|ponumber|pono|purchaseorder|purchaseordernumber|purchasingdocument|purchdoc|purchasingdocumentnumber|ebeln'],line:['Line item','line|poline|itemnumber|poitem|lineitem|linenumber|item|ebelp|purchaseorderitem|purchaseorderline|purchaseorderlinenumber|purchaseorderlineno|poitemnumber|poitemno|polineno|polinenumber|polineitem|polineitemnumber|lineitemnumber|lineitemno|itemno|lineno|purchaseorderitemnumber|purchaseorderitemno|purchasingdocumentitem|purchasingdocumentitemnumber|purchdocitem|purchaseorderlineitem'],supplier:['Supplier *','supplier|vendor|suppliername|vendorname|name1|vendorsupplyingplant|suppliername1|nameofvendor'],item:['Item description','description|itemdescription|materialdescription|shorttext|material|product|text'],need:['Need-by date *','needby|needbydate|requiredby|requiredbydate|requireddate|requesteddeliverydate|deliverydate|delivdate|requesteddate|duedate|eindt'],promise:['Promised date','promised|promise|promiseddate|promisedeliverydate|promiseddeliverydate|promisedate|supplierpromise|supplierpromiseddate|confirmeddate|confirmeddeliverydate|confirmationdate|acknowledgeddate'],email:['Supplier email','email|supplieremail|vendoremail|emailaddress|supplieremailaddress|vendoremailaddress|suppliercontactemail|vendorcontactemail|suppliercontactemailaddress|vendorcontactemailaddress|supplieremailaddr|vendoremailaddr|supplieremailid|vendoremailid|supplieremail1|vendoremail1|supplierprimaryemail|vendorprimaryemail|smtpaddr'],follow:['Follow-up date (new lines only)','followup|nextfollowup|followupdate'],buyer:['Buyer','buyer|buyername|pobuyer|purchaser|purchasername|assignedbuyer|buyerid|buyercode|purchasingagent'],poType:['PO type','potype|purchaseordertype|ordertype|purchasingdocumenttype|documenttype|bsart']}
 const match=(k,x)=>specs[k][1].split('|').includes(String(x).toLowerCase().replace(/[^a-z0-9]/g,''))
 async function readFile(f){if(!f)return;try{if(f.size>30000000)throw Error('Please use a report under 30 MB.');nameFile=f.name;epoch='1899-12-30'
-if(/\.json$/i.test(f.name)){backup=JSON.parse(await f.text());if(!Array.isArray(backup.log)||!Array.isArray(backup.rows)||!backup.rows.every(r=>validActivity(r)&&r.po&&r.supplier&&r.need&&[r.need,r.follow,r.promise,r.last].every(x=>!x||dateVal(x)===x))||!backup.log.every(x=>x.date&&dateVal(x.date)===x.date))throw Error('Invalid backup');const hasTemplates=Object.hasOwn(backup,'templates')
+if(/\.json$/i.test(f.name)){backup=JSON.parse(await f.text());if(!Array.isArray(backup.log)||!Array.isArray(backup.rows)||!validPaper(backup.rows)||!backup.rows.every(r=>validActivity(r)&&r.po&&r.supplier&&r.need&&[r.need,r.follow,r.promise,r.last].every(x=>!x||dateVal(x)===x))||!backup.log.every(x=>x.date&&dateVal(x.date)===x.date))throw Error('Invalid backup');const hasTemplates=Object.hasOwn(backup,'templates')
 if(hasTemplates&&(!Array.isArray(backup.templates)||!backup.templates.every(validTemplate)))throw Error('Invalid email templates')
 if(!hasTemplates)backup.templates=templates()
-return modal('Restore backup?',(hasTemplates?'<p>This also replaces all buyer email templates.</p>':'<p>Your current buyer email templates will be kept.</p>')+'<p>Replace all current records with '+backup.rows.length+' saved lines?</p>'+btn('Replace records','','save(backup)','primary'))}
+return modal('Restore backup?',(hasTemplates?'<p>This also replaces all buyer email templates.</p>':'<p>Your current buyer email templates will be kept.</p>')+'<p>This replaces all paper trails and stored email text. Replace all current records with '+backup.rows.length+' saved lines?</p>'+btn('Replace records','','save(backup)','primary'))}
 if(/\.csv$/i.test(f.name)){let s=csv(await f.text());sheets=[{name:'CSV',load:()=>s}]}else if(/\.xls[xm]$/i.test(f.name))sheets=await excel(await f.arrayBuffer());else throw Error('Choose an XLSX, XLSM or CSV report, or JSON backup.')
 if(!sheets.length)throw Error('No worksheets found.');modal('Import open orders','<p>'+esc(f.name)+' · Dates use US month/day or ISO format.</p><div class=grid><label>Worksheet<select id=sheet onchange="loadSheet()">'+sheets.map((s,i)=>opt(i,s.name,0)).join('')+'</select></label><label>Header row<select id=head onchange="mapCols()"></select></label></div><div id=map></div>');loadSheet()
 }catch(e){modal('Cannot read file','<p>'+esc(e.message)+'</p><p>'+localHint+'</p>')}}
@@ -820,6 +1087,10 @@ function mergeLine(old,fields){
  for(const k of ['need','promise','follow'])if(k in fields)fields[k]=dateVal(fields[k])
  if(old){
   const row={...old,...fields}
+  // Only a supplied, matching promise in this report can resolve a date request.
+  if(fields.promise&&row.paper)row.paper=row.paper.map(e=>
+   needsUpdate(e)&&e.action==='date'&&e.date===fields.promise&&e.supplier===fields.supplier
+    ?{...e,reflected:new Date().toISOString()}:e)
   if(row.closedByReport){row.closed=false;delete row.closedByReport}
   return row
  }
@@ -934,29 +1205,42 @@ function atDropZone(e){
  const zone=$('drop')
  return zone&&zone.contains(e.target)&&!document.querySelector('dialog[open]')
 }
-function clearDrag(){$('drop')?.classList.remove('drag')}
+function clearDrag(){
+ $('drop')?.classList.remove('drag')
+ document.querySelector('.mailHover')?.classList.remove('mailHover')
+}
 document.ondragover=e=>{
  e.preventDefault()
+ dismissPreview()
+ const target=mailTarget(e)
+ const prior=document.querySelector('.mailHover')
+ if(prior!==target){prior?.classList.remove('mailHover');target?.classList.add('mailHover')}
  const inside=!!atDropZone(e)
  $('drop')?.classList.toggle('drag',inside)
  if(e.dataTransfer)e.dataTransfer.dropEffect='copy'
 }
 document.ondragleave=e=>{
- if(!$('drop')?.contains(e.relatedTarget))clearDrag()
+ if(!$('drop')?.contains(e.relatedTarget)&&!document.querySelector('.mailHover')?.contains(e.relatedTarget))clearDrag()
 }
 document.ondragend=clearDrag
 document.ondrop=e=>{
  e.preventDefault()
  clearDrag()
+ const target=mailTarget(e)
+ if(target){
+  try{
+   const files=droppedFiles(e.dataTransfer)
+   if(target.id==='mailDrop')return readPaper(Number(target.dataset.index),files)
+   if(files.length!==1||!/[.](eml|txt)$/i.test(files[0]?.name||''))return intakeWarning('Drop one .eml or .txt file on a PO, or open it and use Paste message. Drop Excel reports in the green report area.')
+   detail(Number(target.dataset.id))
+   return readPaper(Number(target.dataset.id),files)
+  }catch{return intakeWarning('Cannot read this drop. Open the PO and choose Paste message.')}
+ }
  if(document.querySelector('dialog[open]'))return intake([])
  if(!atDropZone(e))return intakeWarning('Drop one file inside the green report area on Purchase orders, or choose Import Excel.')
  // Read browser-provided files synchronously, before drop access expires.
  try{
-  const transfer=e.dataTransfer
-  const files=Array.from(transfer?.files||[])
-  const items=Array.from(transfer?.items||[]).filter(item=>item.kind==='file')
-  if(!files.length||items.length>files.length)return intake(items.map(item=>item.getAsFile()))
-  intake(files)
+  intake(droppedFiles(e.dataTransfer))
  }catch{intakeWarning('The dropped file could not be read. '+localHint)}
 }
 let day=today();setInterval(()=>{currentDate=localDate.format(new Date());if(day!==today()){day=today();render()}},60000);render()
