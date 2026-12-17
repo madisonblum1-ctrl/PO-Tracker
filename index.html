@@ -218,7 +218,8 @@ let terms=Object.entries(columnFilters).map(([k,v])=>[k,v.trim().toLowerCase()])
 let items=db.rows.filter(r=>(filter==='5'?r.closed:!r.closed)&&(!view||view===2||r.follow)&&belongsToBuyer(r)&&[r.po,r.line,r.supplier,r.item].join(' ').toLowerCase().includes(query.toLowerCase())&&matchesQuick(r)&&terms.every(([k,v])=>columnValue(r,k).toLowerCase().includes(v)))
 let k=sort||(view===1?'follow':'need');return items.sort((a,b)=>sortDirection*(k==='status'?state(a)-state(b):String(a[k]||'').localeCompare(b[k]||'','en',{numeric:true})))}
 const countPOs=rows=>new Set(rows.map(r=>r.po)).size
-const orderItems=po=>db.rows.filter(r=>r.po===po&&belongsToBuyer(r))
+const lineOrder=(a,b)=>String(a.line||'').localeCompare(b.line||'','en',{numeric:true})
+const orderItems=po=>db.rows.filter(r=>r.po===po&&belongsToBuyer(r)).sort(lineOrder)
 function groupOrders(matches){
  // The first matching item in sorted order determines where a PO appears.
  const groups=new Map()
@@ -241,11 +242,12 @@ function orderRow({first:r,items,matched}){
  const count=items.length
  const suppliers=new Set(items.map(item=>item.supplier))
  const mixed=items.some(item=>state(item)!==state(r))
- const subtitle=count===1?'Line '+esc(r.line||'—'):count+' items'+(matched<count?' · '+matched+' matched':'')
+ const first=items.sort(lineOrder)[0]
+ const subtitle=count===1?'':count+' items'+(matched<count?' · '+matched+' matched':'')
  return `<tr data-id="${i}" onclick="detail(${i})">
- <td><strong>${esc(r.po)}</strong><small>${subtitle}</small></td>
+ <td><strong>${esc(r.po)}</strong>${subtitle?'<small>'+subtitle+'</small>':''}</td>
  <td class="clip">${suppliers.size===1?esc(r.supplier):suppliers.size+' suppliers'}</td>
- <td class="clip">${esc(r.item||'—')}${count>1?'<small>+ '+(count-1)+' more</small>':''}</td>
+ <td class="clip">${esc(first.item||'—')}${count>1?'<small>+ '+(count-1)+' more</small>':''}</td>
  <td class="${items.some(x=>state(x)===1)?'late':''}">${summaryDate(items,'need')}</td>
  <td>${summaryDate(items,'promise')}</td><td>${mixed?'<span class="pill gray">Mixed</span>':badge(r)}</td>
  <td>${summaryDate(items,'follow')}</td>
@@ -255,13 +257,12 @@ function itemPicker(selected){
  const items=orderItems(selected.po)
  const hidden=buyer&&db.rows.some(r=>r.po===selected.po&&!belongsToBuyer(r))
  const hint=hidden?'<p class="notice">Some items belong to other buyers. Choose All buyers to view the entire PO.</p>':''
- if(items.length===1)return hint
  const indices=new Map(db.rows.map((row,index)=>[row,index]))
  const choices=items.map(r=>`<button class="itemChoice" aria-pressed="${r===selected}" data-index="${indices.get(r)}" onclick="selectItem(${indices.get(r)})">
- <span>Line ${esc(r.line)} · ${esc(r.item||'—')}</span> ${badge(r)}
+ <span>${r.line?'Line '+esc(r.line):'Unnumbered'} · ${esc(r.item||'—')}</span> ${badge(r)}
  <small>${esc(r.supplier)} · ${esc(buyerName(r)||'Unassigned')}</small>
  <small>Need by ${fmt(r.need)} · Promised ${fmt(r.promise)} · Follow-up ${r.closed?'—':fmt(r.follow)}</small></button>`).join('')
- return hint+'<h3>'+items.length+' items</h3><div id="itemPicker" class="'+(items.length>4?'long':'')+'">'+choices+'</div><h3>Tracking · Line '+esc(selected.line)+'</h3><small>Changes and contact updates apply only to this item.</small>'
+ return hint+'<h3>'+items.length+(items.length===1?' item':' items')+'</h3><div id="itemPicker" class="'+(items.length>4?'long':'')+'">'+choices+'</div><h3>Tracking · '+(selected.line?'Line '+esc(selected.line):'Unnumbered item')+'</h3><small>Changes and contact updates apply only to this item.</small>'
 }
 function selectItem(i){
  if($('itemPicker').querySelector('[aria-pressed=true]').dataset.index===String(i))return
@@ -277,7 +278,7 @@ if(view===2)return '<tr>'+[r.name,fmt(r.date),r.added,r.updated,r.closed].map(x=
 return orderRow(r)}).join('')
 $('bottom').innerHTML='<div class="row foot muted">'+(a.length?page*10+1+'–'+Math.min(a.length,page*10+10)+' of ':'')+a.length+(view===2?' imports':' POs')+(Object.values(columnFilters).some(v=>v.trim())?btn('Clear column filters','','columnFilters={};page=0;table()','plain'):'')+'<button class=right aria-label=Previous '+(!page?'disabled':'')+' onclick="page--;table()">'+ic('prev')+'</button><button aria-label=Next '+(page*10+10>=a.length?'disabled':'')+' onclick="page++;table()">'+ic('next')+'</button></div>'}
 function modal(title,body){$('modal').innerHTML='<div class="row between"><h2>'+esc(title)+'</h2><button class=plain aria-label=Close onclick="$(\'modal\').close()">'+ic('close')+'</button></div>'+body+'<p id=error role=alert></p>';$('modal').showModal()}
-function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO and line numbers exactly to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Log contact saves your optional update in the line history. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
+function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Log contact saves your optional update in the line history. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
 const field=(id,l,v,t='text')=>'<label>'+l+'<input id="'+id+'" type="'+t+'" value="'+esc(v)+'"></label>'
 const activityTime=new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Chicago'})
 const shortText=value=>String(value).length>100?String(value).slice(0,99)+'…':String(value)
@@ -306,7 +307,7 @@ function recordChanges(before,row,source,outcome=''){
 function commitImport(){
  const previous=new Map((db.demo?[]:db.rows).map(r=>[id(r),r]))
  const rows=pending.rows.map(row=>recordChanges(previous.get(id(row)),row,'Excel / CSV'))
- save({...pending,rows,templates:db.templates||[]})
+ if(save({...pending,rows,templates:db.templates||[]}))toast('Import saved · '+pending.log[0].added+' new items · '+pending.log[0].updated+' matched')
 }
 function historyPanel(row){
  const timeline=orderItems(row.po).flatMap(r=>(r.activity||[]).map(e=>({...e,line:r.line})))
@@ -316,7 +317,7 @@ function historyPanel(row){
 function validActivity(row){
  return row.activity===undefined||Array.isArray(row.activity)&&row.activity.every(e=>e&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at))&&typeof e.source==='string'&&typeof e.text==='string')
 }
-function detail(i){let r=db.rows[i];modal('PO '+r.po+(orderItems(r.po).length===1&&r.line?' · Line '+r.line:''),'<div class="detailLayout"><section>'+itemPicker(r)+'<p>'+esc(r.supplier)+' · '+esc(r.item)+'</p><p>Buyer · '+esc(buyerName(r)||'Unassigned')+'</p><div class=notice>'+badge(r)+'<p>'+['Promised by the required date.','Need-by date has passed.','Promised '+Math.round((Date.parse(r.promise)-Date.parse(r.need))/86400000)+' days after need-by.','Request a confirmed delivery date.','Promised date has passed.','No active reminders.'][state(r)]+'</p></div><div class=grid>'+field('need','Need by',r.need,'date')+field('promise','Supplier promise',r.promise,'date')+field('follow','Next follow-up',r.follow,'date')+field('email','Supplier email',r.email,'email')+'</div><label><input type=checkbox id=weekly '+(r.weekly?'checked':'')+'> Repeat weekly after recording contact</label><p>Last contact · '+fmt(r.last)+'</p><label>Notes<textarea id=notes rows=3>'+esc(r.notes)+'</textarea></label>'+(!r.closed?btn('Add next follow-up to calendar','calendar','calendarFile('+i+')','plain'):'')+(r.closed?'':'<label>Contact update (optional)<input id="outcome" maxlength="200" placeholder="Enter an outcome, then choose Log contact"></label>')+'<div class="actions row">'+mailButtons(i)+btn(r.closed?'Reopen':'Close line','','edit('+i+',1)','plain')+(!r.closed?btn('Log contact','','edit('+i+',2)'):'')+btn('Save','','edit('+i+',0)','primary right')+'</div></section>'+historyPanel(r)+'</div>')
+function detail(i){let r=db.rows[i];modal('PO '+r.po,'<div class="detailLayout"><section>'+itemPicker(r)+'<div class=notice>'+badge(r)+'<p>'+['Promised by the required date.','Need-by date has passed.','Promised '+Math.round((Date.parse(r.promise)-Date.parse(r.need))/86400000)+' days after need-by.','Request a confirmed delivery date.','Promised date has passed.','No active reminders.'][state(r)]+'</p></div><div class=grid>'+field('need','Need by',r.need,'date')+field('promise','Supplier promise',r.promise,'date')+field('follow','Next follow-up',r.follow,'date')+field('email','Supplier email',r.email,'email')+'</div><small>Save the supplier email here. Changing To in a draft affects that draft only.</small><label><input type=checkbox id=weekly '+(r.weekly?'checked':'')+'> Repeat weekly after recording contact</label><p>Last contact · '+fmt(r.last)+'</p><label>Notes<textarea id=notes rows=3>'+esc(r.notes)+'</textarea></label>'+(!r.closed?btn('Add next follow-up to calendar','calendar','calendarFile('+i+')','plain'):'')+(r.closed?'':'<label>Contact update (optional)<input id="outcome" maxlength="200" placeholder="Enter an outcome, then choose Log contact"></label>')+'<div class="actions row">'+mailButtons(i)+btn(r.closed?'Reopen':'Close line','','edit('+i+',1)','plain')+(!r.closed?btn('Log contact','','edit('+i+',2)'):'')+btn('Save','','edit('+i+',0)','primary right')+'</div></section>'+historyPanel(r)+'</div>')
  const m=$('modal')
  m.dataset.changed='no'
  m.oninput=()=>m.dataset.changed='yes'
@@ -493,7 +494,7 @@ let s=x.split(/[T ]\d{1,2}:/)[0],m=s.match(/^(\d{1,4})[./-](\d{1,2})[./-](\d{1,4
 if(m){if(m[1].length===4)[,y,mo,d]=m;else if(s.includes('.'))[,d,mo,y]=m;else [,mo,d,y]=m;if(y.length===2)y='20'+y;let iso=[y,mo.padStart(2,'0'),d.padStart(2,'0')].join('-');if(!isNaN(Date.parse(iso))&&add(0,iso)===iso)return iso}
 if(/^[A-Za-z]{3,9} \d{1,2},? \d{4}$|^\d{1,2}[- ][A-Za-z]{3,9}[- ]\d{4}$/.test(s)&&!isNaN(Date.parse(s+' UTC')))return new Date(Date.parse(s+' UTC')).toISOString().slice(0,10)
 throw Error('Invalid date “'+x+'”. Use MM/DD/YYYY or YYYY-MM-DD.')}
-let specs={po:['PO number *','po|ponumber|pono|purchaseorder|purchaseordernumber|purchasingdocument|purchdoc|purchasingdocumentnumber|ebeln'],line:['Line item','line|poline|itemnumber|poitem|lineitem|linenumber|item|ebelp|purchaseorderitem'],supplier:['Supplier *','supplier|vendor|suppliername|vendorname|name1|vendorsupplyingplant|suppliername1|nameofvendor'],item:['Item description','description|itemdescription|materialdescription|shorttext|material|product|text'],need:['Need-by date *','needby|needbydate|requiredby|requiredbydate|requireddate|requesteddeliverydate|deliverydate|delivdate|requesteddate|duedate|eindt'],promise:['Promised date','promised|promise|promiseddate|promisedeliverydate|promiseddeliverydate|promisedate|supplierpromise|supplierpromiseddate|confirmeddate|confirmeddeliverydate|confirmationdate|acknowledgeddate'],email:['Supplier email','email|supplieremail|vendoremail|emailaddress'],follow:['Follow-up date (new lines only)','followup|nextfollowup|followupdate'],buyer:['Buyer','buyer|buyername|pobuyer|purchaser|purchasername|assignedbuyer|buyerid|buyercode|purchasingagent'],poType:['PO type','potype|purchaseordertype|ordertype|purchasingdocumenttype|documenttype|bsart']}
+let specs={po:['PO number *','po|ponumber|pono|purchaseorder|purchaseordernumber|purchasingdocument|purchdoc|purchasingdocumentnumber|ebeln'],line:['Line item','line|poline|itemnumber|poitem|lineitem|linenumber|item|ebelp|purchaseorderitem|purchaseorderline|purchaseorderlinenumber|purchaseorderlineno|poitemnumber|poitemno|polineno|polinenumber|polineitem|polineitemnumber|lineitemnumber|lineitemno|itemno|lineno|purchaseorderitemnumber|purchaseorderitemno|purchasingdocumentitem|purchasingdocumentitemnumber|purchdocitem|purchaseorderlineitem'],supplier:['Supplier *','supplier|vendor|suppliername|vendorname|name1|vendorsupplyingplant|suppliername1|nameofvendor'],item:['Item description','description|itemdescription|materialdescription|shorttext|material|product|text'],need:['Need-by date *','needby|needbydate|requiredby|requiredbydate|requireddate|requesteddeliverydate|deliverydate|delivdate|requesteddate|duedate|eindt'],promise:['Promised date','promised|promise|promiseddate|promisedeliverydate|promiseddeliverydate|promisedate|supplierpromise|supplierpromiseddate|confirmeddate|confirmeddeliverydate|confirmationdate|acknowledgeddate'],email:['Supplier email','email|supplieremail|vendoremail|emailaddress|supplieremailaddress|vendoremailaddress|suppliercontactemail|vendorcontactemail|suppliercontactemailaddress|vendorcontactemailaddress|supplieremailaddr|vendoremailaddr|supplieremailid|vendoremailid|supplieremail1|vendoremail1|supplierprimaryemail|vendorprimaryemail|smtpaddr'],follow:['Follow-up date (new lines only)','followup|nextfollowup|followupdate'],buyer:['Buyer','buyer|buyername|pobuyer|purchaser|purchasername|assignedbuyer|buyerid|buyercode|purchasingagent'],poType:['PO type','potype|purchaseordertype|ordertype|purchasingdocumenttype|documenttype|bsart']}
 const match=(k,x)=>specs[k][1].split('|').includes(String(x).toLowerCase().replace(/[^a-z0-9]/g,''))
 async function readFile(f){if(!f)return;try{if(f.size>30000000)throw Error('Please use a report under 30 MB.');nameFile=f.name;epoch='1899-12-30'
 if(/\.json$/i.test(f.name)){backup=JSON.parse(await f.text());if(!Array.isArray(backup.log)||!Array.isArray(backup.rows)||!backup.rows.every(r=>validActivity(r)&&r.po&&r.supplier&&r.need&&[r.need,r.follow,r.promise,r.last].every(x=>!x||dateVal(x)===x))||!backup.log.every(x=>x.date&&dateVal(x.date)===x.date))throw Error('Invalid backup');const hasTemplates=Object.hasOwn(backup,'templates')
@@ -504,7 +505,14 @@ if(/\.csv$/i.test(f.name)){let s=csv(await f.text());sheets=[{name:'CSV',load:()
 if(!sheets.length)throw Error('No worksheets found.');modal('Import open orders','<p>'+esc(f.name)+' · Dates use US month/day or ISO format.</p><div class=grid><label>Worksheet<select id=sheet onchange="loadSheet()">'+sheets.map((s,i)=>opt(i,s.name,0)).join('')+'</select></label><label>Header row<select id=head onchange="mapCols()"></select></label></div><div id=map></div>');loadSheet()
 }catch(e){modal('Cannot read file','<p>'+esc(e.message)+'</p>')}}
 async function loadSheet(){try{data=(await sheets[$('sheet').value].load()).filter(x=>x.some(Boolean));if(data.length<2)throw Error('Choose a sheet with headers and data.');let h=data.findIndex(a=>a.some(x=>match('po',x)));$('head').innerHTML=data.slice(0,Math.max(40,h+1)).map((a,i)=>opt(i,(a.sourceRow||i+1)+' · '+a.filter(Boolean).join(' / ').slice(0,65),Math.max(0,h))).join('');mapCols()}catch(e){$('map').innerHTML='';$('error').textContent=e.message}}
-function mapCols(){head=+$('head').value;let cols=data[head];$('error').textContent='';$('map').innerHTML='<div class=grid>'+Object.keys(specs).map(k=>{let j=cols.findIndex(x=>match(k,x));return '<label>'+specs[k][0]+'<select id="m'+k+'">'+opt(-1,'Unmapped',j)+cols.map((x,i)=>x?opt(i,x+' · '+(data[head+1][i]||'—'),j):'').join('')+'</select></label>'}).join('')+'</div><label><input type=checkbox id=full> Close open lines missing from this complete report (all buyers)</label><p>Use the same PO and line numbers each time. Mapped report fields update, including blank promises. Existing follow-ups, notes and logged contact stay unchanged. Unmapped fields retain prior values. '+(db.demo?'Your first import removes sample data.':'')+'</p><div class="actions row">'+btn('Diagnostics','search','diagnose()')+btn('Review import','','review()','primary right')+'</div>'}
+function mappedColumn(k,cols){
+ const candidates=cols.map((x,i)=>match(k,x)?i:-1).filter(i=>i>=0)
+ if(!['email','line'].includes(k))return candidates[0]??-1
+ const specific=candidates.filter(i=>!['email','emailaddress','item'].includes(cols[i].toLowerCase().replace(/[^a-z0-9]/g,'')))
+ const options=specific.length?specific:candidates
+ return options.length===1?options[0]:-1
+}
+function mapCols(){head=+$('head').value;let cols=data[head];$('error').textContent='';$('map').innerHTML='<div class=grid>'+Object.keys(specs).map(k=>{let j=mappedColumn(k,cols);return '<label>'+specs[k][0]+'<select id="m'+k+'">'+opt(-1,'Unmapped',j)+cols.map((x,i)=>x?opt(i,x+' · '+(data[head+1][i]||'—'),j):'').join('')+'</select></label>'}).join('')+'</div><label><input type=checkbox id=full> Close open lines missing from this complete report (all buyers)</label><p>Check Line item and Supplier email before reviewing. Blank emails keep saved addresses. A single supplier address can fill blank items on the same PO. Mapped report fields update, including blank promises. Existing follow-ups, notes and logged contact stay unchanged. Unmapped fields retain prior values. '+(db.demo?'Your first import removes sample data.':'')+'</p><div class="actions row">'+btn('Diagnostics','search','diagnose()')+btn('Review import','','review()','primary right')+'</div>'}
 const id=r=>JSON.stringify([r.po,r.line||''])
 function reportFor(rows,h,map){
 const keys=Object.keys(specs),dates=['need','promise','follow'],missing=keys.filter(k=>map[k]<0),issues=new Map(),seen=new Set(),used=new Set(),names=keys.filter(k=>map[k]>=0)
@@ -551,15 +559,46 @@ $('report').textContent=r.text;$('getReport').onclick=()=>download('PO-diagnosti
 }
 
 
-// Never guess a match from an item description, row position or padded number.
-function checkLine(lines,r,stored=false){
- const line=r.line||''
- if(!lines.has(r.po))lines.set(r.po,new Map())
- const group=lines.get(r.po)
- if(!stored&&group.size&&(group.has('')!==!line||(!line&&group.size>1)))throw Error('Missing or inconsistent line number. Use the same line column as before.')
- const normalized=line.replace(/^0+(?=\d+$)/,'')
- if(!stored&&group.has(normalized)&&group.get(normalized)!==line)throw Error('Inconsistent leading zeros. Match the original line number exactly.')
- group.set(normalized,line)
+// PO numbers stay exact. Numeric padding is equivalent only for unique line keys.
+const lineKey=r=>String(r.line??'').trim().replace(/^0+(?=\d+$)/,'')
+function indexLine(index,row){
+ if(!index.has(row.po))index.set(row.po,new Map())
+ const lines=index.get(row.po),key=lineKey(row)
+ lines.set(key,lines.has(key)?null:row)
+ return lines
+}
+function matchItem(saved,incoming,fields){
+ const key=lineKey(fields),group=indexLine(incoming,fields)
+ if(group.get(key)===null)throw Error('Duplicate PO and line, including leading zeros. Check the line mapping.')
+ const prior=saved.get(fields.po)
+ if((group.has('')&&group.size>1)||(!key&&prior&&(!prior.has('')||prior.size>1)))
+  throw Error('Missing line number for a PO with numbered items. Map the PO item column and supply a number on every row.')
+ const old=prior?.get(key)
+ if(old===null)throw Error('Multiple saved lines match this number. Check saved item numbers before importing.')
+ if(old)fields.line=old.line
+ return old
+}
+const emailCheck=document.createElement('input')
+emailCheck.type='email'
+function validAddress(value){
+ emailCheck.value=value
+ return emailCheck.value===value&&emailCheck.checkValidity()&&!/[,;?%]/.test(value)
+}
+const supplierKey=r=>JSON.stringify([r.po,r.supplier])
+function fillSiblingEmails(rows,addresses,legacy){
+ const conflicts=new Set()
+ for(const row of rows){
+  const key=supplierKey(row)
+  if(addresses.has(key)&&row.email&&addresses.get(key)!==row.email)conflicts.add(key)
+ }
+ let filled=0
+ rows.forEach((row,i)=>{
+  const key=supplierKey(row)
+  if(row.email||!addresses.has(key)||conflicts.has(key)||(!row.line&&legacy.has(row.po)))return
+  rows[i]={...row,email:addresses.get(key)}
+  filled++
+ })
+ return {filled,conflicts:conflicts.size}
 }
 function mergeLine(old,fields){
  if(old)delete fields.follow
@@ -573,32 +612,83 @@ function mergeLine(old,fields){
  if(!row.follow)row.follow=state(row)||row.need<=add(7)?today():add(-7,row.need)
  return row
 }
-function review(){let num=head+1;try{let cols=Object.fromEntries(Object.keys(specs).map(k=>[k,+$('m'+k).value])),used=Object.values(cols).filter(i=>i>=0)
-if(['po','need','supplier'].some(k=>cols[k]<0))throw Error('Map all required (*) fields.')
-if(new Set(used).size!==used.length)throw Error('Each column can be used once.')
-let existing=new Map((db.demo?[]:db.rows).map(r=>[id(r),r])),seen=new Set(),rows=[],added=0,updated=0,closed=0
-const lines=new Map(),matched=new Set(),checkMapping=new Map()
-for(const r of existing.values())checkLine(lines,r,true)
-const trackedPOs=new Set(lines.keys())
-for(let a of data.slice(head+1)){num++;let fields=Object.fromEntries(Object.entries(cols).filter(([k,i])=>i>=0).map(([k,i])=>[k,String(a[i]??'').trim()]));if(!Object.values(fields).some(Boolean))continue
-if(!fields.po||!fields.need||!fields.supplier)throw Error('Missing PO, supplier or need-by date.')
-let key=id(fields);if(seen.has(key))throw Error('Duplicate PO and line. Map a unique line item column.');seen.add(key)
-const old=existing.get(key)
-if(old){updated++;matched.add(fields.po)}
-else{
- if(trackedPOs.has(fields.po)&&!checkMapping.has(fields.po))checkMapping.set(fields.po,num)
- added++
+function review(){
+ let num=head+1
+ try{
+  const cols=Object.fromEntries(Object.keys(specs).map(k=>[k,+$('m'+k).value]))
+  const used=Object.values(cols).filter(i=>i>=0)
+  if(['po','need','supplier'].some(k=>cols[k]<0))throw Error('Map all required (*) fields.')
+  if(new Set(used).size!==used.length)throw Error('Each column can be used once.')
+  const existing=db.demo?[]:db.rows, saved=new Map(),incoming=new Map()
+  const rows=[],seen=new Set(),matched=new Set(),legacy=new Set(),addresses=new Map()
+  let added=0,appended=0,updated=0,closed=0,applied=0,padded=0
+  for(const row of existing)indexLine(saved,row)
+  for(const a of data.slice(head+1)){
+   num++
+   const fields=Object.fromEntries(Object.entries(cols).filter(([k,i])=>i>=0).map(([k,i])=>[k,String(a[i]??'').trim()]))
+   if(!Object.values(fields).some(Boolean))continue
+   if(!fields.po||!fields.need||!fields.supplier)throw Error('Missing PO, supplier or need-by date. Each item needs its own values.')
+   const original=fields.line||''
+   const old=matchItem(saved,incoming,fields)
+   if(old){
+    updated++
+    seen.add(old)
+    matched.add(fields.po)
+    if(original!==(old.line||''))padded++
+   }else{
+    added++
+    if(saved.has(fields.po))appended++
+   }
+   if(fields.email){
+    if(!validAddress(fields.email))throw Error('Check Supplier email. Use a single email address or leave it blank.')
+    if(fields.email!==old?.email)applied++
+    addresses.set(supplierKey(fields),fields.email)
+   }else delete fields.email
+   rows.push(mergeLine(old,fields))
+  }
+  if(!rows.length)throw Error('No valid rows.')
+  const imported=rows.length
+  const noOverlap=[]
+  for(const [po,lines] of incoming){
+   if(!saved.has(po))continue
+   if(!matched.has(po))noOverlap.push(po)
+   if(saved.get(po).has('')&&!lines.has(''))legacy.add(po)
+  }
+  const uncertain=new Set([...noOverlap,...legacy])
+  for(let row of existing)if(!seen.has(row)){
+   if($('full').checked&&!row.closed&&!uncertain.has(row.po)){
+    closed++
+    row={...row,closed:true,closedByReport:true}
+   }
+   rows.push(row)
+  }
+  const {filled,conflicts}=fillSiblingEmails(rows,addresses,legacy)
+  const log={name:nameFile,date:today(),added,updated,closed}
+  pending={rows,log:[log,...db.log]}
+  const warnings=[]
+  if(cols.line<0)warnings.push('Line item is unmapped. Only one unnumbered item per PO can be tracked.')
+  if(cols.email<0)warnings.push('Supplier email is unmapped. No emails will be imported. Go back to select the supplier address column.')
+  else if(!addresses.size)warnings.push('The mapped supplier email column has no addresses. Saved emails will be kept.')
+  if(conflicts)warnings.push(conflicts+' PO / supplier groups have different addresses. No addresses were copied within those groups.')
+  if(noOverlap.length)warnings.push('No existing lines matched for '+noOverlap.length+' PO(s): '+noOverlap.slice(0,5).join(', ')+'. Verify the line column. New items will be added separately and old items kept open if already open.')
+  if(legacy.size)warnings.push('Unnumbered saved items will stay separate with their tracking. They are not assigned to new line numbers.')
+  const preview=rows.slice(0,Math.min(5,imported)).map(r=>`<tr><td>${esc(r.po)} / ${esc(r.line||'—')}</td><td>${esc(r.item||'—')}</td><td>${esc(r.supplier)}</td><td>${esc(r.email||'—')}</td><td>${fmt(r.need)}</td><td>${fmt(r.promise)}</td></tr>`).join('')
+  const mapping=[...$('modal').childNodes]
+  modal('Review import',`<p>${added} new items (${appended} on existing POs) · ${updated} matched · ${closed} closed</p>
+   <p>Supplier emails · ${applied} new or changed directly · ${filled} filled on other items for the same PO and supplier</p>
+   ${padded?'<p>'+padded+' padded line numbers matched. Saved identifiers will be kept.</p>':''}
+   ${warnings.map(text=>'<p class="notice">'+esc(text)+'</p>').join('')}
+   <div class="scroll"><table><tr><th>PO / line</th><th>Item</th><th>Supplier</th><th>Email after import</th><th>Need by</th><th>Promised</th></tr>${preview}</table></div>
+   <p>Showing the first ${Math.min(5,imported)} of ${imported} imported items. ${db.demo?'Sample data will be removed.':''}</p>
+   ${uncertain.size?'<label><input type="checkbox" onchange="document.getElementById(\'applyImport\').disabled=!this.checked"> I checked the line numbers. Keep the unmatched items separate.</label>':''}
+   <div class="actions row"><button onclick="$('modal').close()">Cancel</button><button id="backMapping">Back to mapping</button>
+   <button id="applyImport" class="primary right" ${uncertain.size?'disabled':''} onclick="commitImport()">Import ${imported} lines</button></div>`)
+  $('backMapping').onclick=()=>{$('modal').replaceChildren(...mapping);$('error').textContent='';$('modal').scrollTop=0}
+ }catch(e){
+  $('error').textContent='Nothing imported. '+(num>head+1?'Data row '+num+' · ':'')+e.message
+  $('error').scrollIntoView({block:'nearest'})
+ }
 }
-checkLine(lines,fields)
-rows.push(mergeLine(old,fields))}
-for(const [po,n] of checkMapping)if(!matched.has(po)){
- num=n
- throw Error('No line numbers match this tracked PO. Check the line mapping or include a previously tracked line with the new lines.')
-}
-if(!rows.length)throw Error('No valid rows.')
-for(let [k,r] of existing)if(!seen.has(k)){if($('full').checked&&!r.closed){closed++;r={...r,closed:true,closedByReport:true}}rows.push(r)}
-let log={name:nameFile,date:today(),added,updated,closed};pending={rows,log:[log,...db.log]};modal('Review import','<p>'+added+' new · '+updated+' updated · '+closed+' closed</p><div class=scroll><table><tr><th>PO / line</th><th>Supplier</th><th>Need by</th><th>Promised</th></tr>'+rows.slice(0,Math.min(5,seen.size)).map(r=>'<tr><td>'+esc(r.po)+' / '+esc(r.line)+'</td><td>'+esc(r.supplier)+'</td><td>'+fmt(r.need)+'</td><td>'+fmt(r.promise)+'</td></tr>').join('')+'</table></div><p>Showing the first '+Math.min(5,seen.size)+' of '+seen.size+' imported lines. '+(db.demo?'Sample data will be removed.':'')+'</p><div class="actions row">'+btn('Cancel','','$("modal").close()'.replaceAll('"',"'"))+btn('Import '+seen.size+' lines','','commitImport()','primary right')+'</div>')
-}catch(e){$('error').textContent=(num>head+1?'Data row '+num+' · ':'')+e.message}}
 $('file').onchange=e=>{readFile(e.target.files[0]);e.target.value=''}
 document.ondragover=e=>{e.preventDefault();$('drop')?.classList.add('drag')}
 document.ondragleave=e=>{if(!e.relatedTarget)$('drop')?.classList.remove('drag')}
