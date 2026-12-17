@@ -447,7 +447,7 @@ if(view===2)return '<tr>'+[r.name,fmt(r.date),r.added,r.updated,r.closed].map(x=
 return orderRow(r)}).join('')
 $('bottom').innerHTML='<div class="row foot muted">'+(a.length?page*10+1+'–'+Math.min(a.length,page*10+10)+' of ':'')+a.length+(view===2?' imports':' POs')+(Object.values(columnFilters).some(v=>v.trim())?btn('Clear column filters','','columnFilters={};page=0;table()','plain'):'')+'<button class=right aria-label=Previous '+(!page?'disabled':'')+' onclick="page--;table()">'+ic('prev')+'</button><button aria-label=Next '+(page*10+10>=a.length?'disabled':'')+' onclick="page++;table()">'+ic('next')+'</button></div>'}
 function modal(title,body){dismissPreview();$('modal').innerHTML='<div class="row between"><h2>'+esc(title)+'</h2><button class=plain aria-label=Close onclick="$(\'modal\').close()">'+ic('close')+'</button></div>'+body+'<p id=error role=alert></p>';$('modal').showModal()}
-function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Hover for 1.5 seconds or choose Preview to see item dates. The warning triangle counts open items with delivery issues or due follow-ups when two or more need attention. Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Log contact saves your optional update in the line history. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
+function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Hover for 1.5 seconds or choose Preview to see item dates. The warning triangle counts open items with delivery issues or due follow-ups when two or more need attention. Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Change history shows promise changes and dates logged with Log contact. Backups keep the full activity, including contact updates. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
 const field=(id,l,v,t='text')=>'<label>'+l+'<input id="'+id+'" type="'+t+'" value="'+esc(v)+'"></label>'
 const activityTime=new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Chicago'})
 const shortText=value=>String(value).length>100?String(value).slice(0,99)+'…':String(value)
@@ -470,7 +470,9 @@ function recordChanges(before,row,source,outcome=''){
  }
  if(source==='Follow-up')changes.unshift(outcome||'Contact logged')
  if(!changes.length)return row
- const event={at:new Date().toISOString(),source,text:changes.join(' • ')}
+ const from=before?.promise||'',to=row.promise||''
+ const promiseChange=before&&from!==to?{from,to}:null
+ const event={at:new Date().toISOString(),source,text:changes.join(' • '),promiseChange}
  return {...row,activity:[event,...(before?.activity||[])]}
 }
 async function commitImport(){
@@ -478,10 +480,49 @@ async function commitImport(){
  const rows=pending.rows.map(row=>recordChanges(previous.get(id(row)),row,'Excel / CSV'))
  if(await save({...pending,rows,templates:db.templates||[]}))toast('Import saved · '+pending.log[0].added+' new items · '+pending.log[0].updated+' matched')
 }
+// Legacy events put the promise clause first, after the optional contact outcome.
+// Never search arbitrary notes or render the rest of a combined event.
+function legacyPromise(event){
+ if(!['Follow-up','Saved edit','Excel / CSV'].includes(event.source))return ''
+ const clause=event.text.split(' • ',2)[event.source==='Follow-up'?1:0]
+ if(!clause)return ''
+ if(clause==='Promise date removed')return clause
+ const match=/^Promise date (added|changed) · (.+)$/.exec(clause)
+ if(!match)return ''
+ const dates=match[2].split(' → ')
+ if(dates.length!==(match[1]==='added'?1:2))return ''
+ return dates.every(value=>{
+  const parts=/^([A-Z][a-z]{2}) (\d{1,2}), (\d{4})$/.exec(value)
+  if(!parts)return false
+  const month='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').indexOf(parts[1])+1
+  return month&&fmt(parts[3]+'-'+String(month).padStart(2,'0')+'-'+parts[2].padStart(2,'0'))===value
+ })?clause:''
+}
+function promiseSummary(event){
+ if(!Object.hasOwn(event,'promiseChange'))return legacyPromise(event)
+ const change=event.promiseChange
+ if(!change)return ''
+ const {from,to}=change
+ if(from===to||![from,to].every(d=>typeof d==='string'&&(!d||/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d)))))return ''
+ if(!from)return 'Promise date added · '+fmt(to)
+ if(!to)return 'Promise date removed · '+fmt(from)
+ return 'Promise date changed · '+fmt(from)+' → '+fmt(to)
+}
 function historyPanel(row){
- const timeline=orderItems(row.po).flatMap(r=>(r.activity||[]).map(e=>({...e,line:r.line})))
- const events=timeline.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).map(e=>`<article><small>${activityTime.format(new Date(e.at))}</small><strong>${e.line?'Line '+esc(e.line)+' · ':''}${esc(e.source)}</strong><div>${esc(e.text)}</div></article>`).join('')
- return '<aside id="activity"><h3>Change history</h3><small>Central time · Newest first</small>'+(events||'<p>No changes recorded yet.</p>')+'</aside>'
+ const timeline=[]
+ for(const item of orderItems(row.po)){
+  for(const event of item.activity||[]){
+   const promise=promiseSummary(event)
+   const contact=event.source==='Follow-up'
+   if(promise||contact)timeline.push({at:Date.parse(event.at),line:item.line,contact,promise})
+  }
+ }
+ const events=timeline.sort((a,b)=>b.at-a.at).map(e=>`<article>
+  <small>${activityTime.format(e.at)}</small>
+  <strong>${e.line?'Line '+esc(e.line)+' · ':''}${e.contact?'Follow-up logged':esc(e.promise)}</strong>
+  ${e.contact&&e.promise?'<div>'+esc(e.promise)+'</div>':''}
+ </article>`).join('')
+ return '<aside id="activity"><h3>Change history</h3><small>Central time · Newest first</small>'+(events||'<p>No promise changes or logged follow-ups yet.</p>')+'</aside>'
 }
 function validActivity(row){
  return row.activity===undefined||Array.isArray(row.activity)&&row.activity.every(e=>e&&typeof e.at==='string'&&Number.isFinite(Date.parse(e.at))&&typeof e.source==='string'&&typeof e.text==='string')
