@@ -43,9 +43,24 @@ summary{cursor:pointer;font-weight:600}
 .itemChoice[aria-pressed=true]{background:#eef9f4;border-color:var(--green)}
 .itemChoice .pill{margin-left:4px}
 #mailScope{overflow-wrap:anywhere}
+#drop.drag{position:relative;outline:3px solid var(--green)}
+#drop.drag:after{content:"Release to review one report";position:absolute;inset:0;pointer-events:none;display:grid;place-items:center;background:#dbf5eb;border-radius:12px;font-weight:600;color:var(--green)}
+.attention{display:inline-block;margin-left:6px;color:#854500;font-weight:700;font-size:14px}
+#list .peekButton{display:inline-flex;margin-left:6px;padding:6px 8px;color:var(--green);font-size:12px;vertical-align:middle}
+#list .peekButton[aria-expanded=true]{background:#e5f5ef}
+#quickView{position:fixed;z-index:5;background:white;color:#172938;width:min(480px,calc(100vw - 16px));border:1px solid #b6d8cc;border-radius:14px;box-shadow:0 12px 36px #15273733;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;font-size:14px}
+#quickView header{position:sticky;top:0;background:#eff9f5;padding:8px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+#peekItems article{padding:12px 15px;border-top:1px solid var(--line)}
+.peekFlags,.peekDates{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.peekDates span{flex:1;color:#586878;font-size:13px;min-width:80px}
+.peekDates b{display:block;color:#253846;font-weight:600}
 </style>
 <header><div class=bar><div class=brand><svg width=36 height=38 viewBox="0 0 36 38"><path fill="#087456" d="M2 9 18 1l16 8-16 8zM2 13l16 8 16-8v7l-16 8-16-8z"/><path fill="#54b986" d="m2 24 16 8 16-8v6l-16 8-16-8z"/></svg>PO Tracker</div><div class=profile><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="7" r="4"/><path d="M3 21a9 8 0 0 1 18 0"/></svg><label for="users">Users</label><select id="users" onchange="switchBuyer(this.value)"></select></div><nav id=nav></nav><div class="right site row" id=site></div></div></header>
 <main><div id=top></div><section class=white><div id=controls></div><div class=scroll id=list></div><div id=bottom></div></section><footer class="row between muted" id=foot></footer></main>
+<aside id="quickView" hidden tabindex="-1" role="region" aria-labelledby="peekTitle">
+ <header><strong id="peekTitle"></strong><button class="plain" aria-label="Close preview" onclick="dismissPreview(true)">✕</button></header>
+ <div id="peekItems"></div>
+</aside>
 <input type=file hidden id=file accept=".xlsx,.csv,.xlsm,.json"><dialog id=modal></dialog><div id=toast role=status></div>
 <dialog id="composer" aria-labelledby="mailTitle">
  <div class="row between"><h2 id="mailTitle">Draft email</h2><button onclick="$('composer').close()">Back to PO</button></div>
@@ -74,6 +89,20 @@ summary{cursor:pointer;font-weight:600}
  <div class="row actions"><button type="button" onclick="$('templateEditor').close()">Cancel</button><button class="primary right">Save template</button></div>
  </form>
 </dialog>
+<dialog id="reading" oncancel="event.preventDefault()" aria-label="Reading file">Reading file for review…</dialog>
+<dialog id="fileNotice" aria-labelledby="fileNoticeTitle" aria-describedby="fileMessage">
+ <h2 id="fileNoticeTitle">File not imported</h2>
+ <p id="fileMessage"></p><button class="primary" onclick="$('fileNotice').close()">Got it</button>
+</dialog>
+<dialog id="saving" oncancel="event.preventDefault()" aria-label="Saving changes">Saving…</dialog>
+<dialog id="storageNotice" aria-labelledby="storageTitle" aria-describedby="storageMessage">
+ <h2 id="storageTitle">Action blocked</h2>
+ <p id="storageMessage"></p>
+ <div class="actions row">
+  <button class="primary" autofocus onclick="$('storageNotice').close()">Return to this tab</button>
+  <button onclick="if(confirm('Reload the latest saved data and discard any unsaved edits in this tab?'))location.reload()">Reload latest data</button>
+ </div>
+</dialog>
 <script>
 const $=id=>document.getElementById(id),paths={
 orders:'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4',
@@ -95,8 +124,60 @@ const demo=()=>({demo:true,log:[],rows:[
 ['Flowserve','Mechanical seal kit',-3,-5],['Grainger','Safety relief valve',3,6],['Emerson','Pressure transmitter',6,null],['Motion Industries','Bearing assembly',9,7],['Ferguson','Stainless steel flanges',12,10],['Swagelok','Tube fitting set',14,null],['Sulzer','Pump impeller',15,20],['Fastenal','Hex bolts, 316 SS',17,16],['Emerson','Valve positioner',18,17],['Grainger','Motor starter',23,21],['Flowserve','Gasket set',27,24],['Motion Industries','Drive belt',30,29]
 ].map(([supplier,item,n,p],i)=>({po:String(4500836217-i*17),line:i%3===1?'20':'10',supplier,item,need:add(n),promise:p===null?'':add(p),follow:add(i<4?0:i-2),weekly:true}))})
 let db=demo(),key='purchaseTracker.v1',view=0,filter='',query='',page=0,sort='',sortDirection=1,backup,timeout
-try{db=JSON.parse(localStorage.getItem(key))||db}catch{alert('Storage unavailable. Use Backup before closing.')}
-function save(d){try{localStorage.setItem(key,JSON.stringify(d))}catch{alert('Could not save changes. Check browser storage.');return}db=d;$('modal').close();reset(0);return true}
+// null is an empty store. undefined means we could not load a trusted snapshot.
+let savedSnapshot,writing=false
+try{
+ const raw=localStorage.getItem(key)
+ if(raw!==null){
+  const loaded=JSON.parse(raw)
+  if(!Array.isArray(loaded.rows)||!Array.isArray(loaded.log))throw Error('Invalid tracker data')
+  db=loaded
+ }
+ savedSnapshot=raw
+}catch{alert('Could not load saved orders. Saving and Backup are disabled. Check browser storage and reload.')}
+function storageWarning(message){
+ $('storageMessage').textContent=message
+ if(!$('storageNotice').open)$('storageNotice').showModal()
+ return false
+}
+function staleWarning(){
+ return storageWarning('The saved tracker changed in another tab. This action was blocked. Return to copy any unsaved edits, then reload the latest data and reapply them. Reloading discards unsaved edits.')
+}
+async function writeTracker(next){
+ if(writing)return false
+ if(savedSnapshot===undefined)return storageWarning('Cannot verify saved orders. Copy any unsaved edits, check browser storage and reload.')
+ writing=true
+ // Keep the form intact and prevent edits or a second submission while waiting.
+ $('saving').showModal()
+ let problem
+ try{
+  const serialized=JSON.stringify(next)
+  const commit=()=>{
+   if(localStorage.getItem(key)!==savedSnapshot)return 'stale'
+   localStorage.setItem(key,serialized)
+   savedSnapshot=serialized
+   db=next
+  }
+  // No await between comparison and write, including in the fallback.
+  problem=navigator.locks?.request
+   ?await navigator.locks.request(key,{ifAvailable:true},lock=>lock?commit():'busy')
+   :commit()
+ }catch{problem='storage'}
+ finally{
+  writing=false
+  $('saving').close()
+ }
+ if(problem==='stale')return staleWarning()
+ if(problem==='busy')return storageWarning('Another tab is saving. Your changes were not saved. Return and try again after it finishes.')
+ if(problem)return storageWarning('Could not save changes. Keep this tab open and copy your edits before checking browser storage.')
+ return true
+}
+async function save(d){
+ if(!await writeTracker(d))return false
+ $('modal').close()
+ reset(0)
+ return true
+}
 function toast(msg){$('toast').textContent=msg;clearTimeout(timeout);timeout=setTimeout(()=>$('toast').textContent='',4000)}
 const labels=['On track','Overdue','At risk','Unconfirmed','Promise missed','Closed'],colors=['good','red','amber','blue','red','gray']
 function state(r){return r.closed?5:r.need<today()?1:!r.promise?3:r.promise>r.need?2:r.promise<today()?4:0}
@@ -141,7 +222,7 @@ updateUsers()
 let rows=open().filter(belongsToBuyer),tabs=['Purchase orders','Follow-ups','Import history','Diagnostics'],count=countPOs(rows.filter(due))
 $('nav').innerHTML=tabs.map((x,i)=>btn(x,['orders','bell','history','search'][i],i===3?'startDiagnostics()':'reset('+i+')',view===i?'active':'')).join('')
 $('top').innerHTML='<div class="row heading between"><div><div class=row><h1>'+tabs[view]+'</h1>'+(db.demo?'<span class="pill gray">Sample data</span>':'')+'</div><p>'+[db.log.length?'Last import · '+fmt(db.log[0].date):'Track delivery dates and supplier commitments.',count+' POs due now · Select an order to record contact or reschedule.', 'Review uploads saved in this browser.'][view]+'</p></div><div class="row reportActions">'+(view===0?btn('Clear data','','confirmClear()','danger'):'')+btn('Export CSV','download','csvOut()')+btn('Import Excel','upload',"$('file').click()",'primary')+'</div></div>'+
-(view===0?'<div class=metrics>'+[['Open POs',countPOs(rows),'box','good',''],['Overdue',countPOs(rows.filter(r=>state(r)===1)),'clock','red',1],['At risk',countPOs(rows.filter(r=>[2,4].includes(state(r)))),'alert','amber','risk'],['Follow-ups due',count,'bell','blue','due']].map(([l,n,i,c,f])=>'<button class="white metric '+(filter&&filter==f?'sel':'')+'" onclick="reset(0,\''+(f==filter?'':f)+'\')"><span>'+l+'<b>'+n+'</b></span><span class="icon '+c+'">'+ic(i,24)+'</span></button>').join('')+'</div><div class="drop row" id=drop onclick="$(\'file\').click()"><svg width=42 height=46 viewBox="0 0 42 46"><path d="M10 2h20l10 10v31H10z" fill="white" stroke="#42a27b" stroke-width="2"/><path d="M30 2v11h10M20 19h14m-14 6h14m-14 6h14m-6-12v17" stroke="#6cb995" stroke-width="2" fill="none"/><rect y="14" width="23" height="23" rx="4" fill="#087654"/><path d="M7 20l9 11m0-11L7 31" stroke="white" stroke-width="2.6"/></svg><div><b>Drag and drop your open PO report here</b><small>Excel (.xlsx, .xlsm) or CSV · Preview before importing</small></div><button class=right>Browse files</button></div>':'')
+(view===0?'<div class=metrics>'+[['Open POs',countPOs(rows),'box','good',''],['Overdue',countPOs(rows.filter(r=>state(r)===1)),'clock','red',1],['At risk',countPOs(rows.filter(r=>[2,4].includes(state(r)))),'alert','amber','risk'],['Follow-ups due',count,'bell','blue','due']].map(([l,n,i,c,f])=>'<button class="white metric '+(filter&&filter==f?'sel':'')+'" onclick="reset(0,\''+(f==filter?'':f)+'\')"><span>'+l+'<b>'+n+'</b></span><span class="icon '+c+'">'+ic(i,24)+'</span></button>').join('')+'</div><div class="drop row" id=drop onclick="$(\'file\').click()"><svg width=42 height=46 viewBox="0 0 42 46"><path d="M10 2h20l10 10v31H10z" fill="white" stroke="#42a27b" stroke-width="2"/><path d="M30 2v11h10M20 19h14m-14 6h14m-14 6h14m-6-12v17" stroke="#6cb995" stroke-width="2" fill="none"/><rect y="14" width="23" height="23" rx="4" fill="#087654"/><path d="M7 20l9 11m0-11L7 31" stroke="white" stroke-width="2.6"/></svg><div><b>Drop one PO report here</b><small>Excel (.xlsx, .xlsm) or CSV · Review, then choose Import to save</small></div><button class=right>Browse files</button></div>':'')
 $('controls').innerHTML=view===2?'':'<div class="toolbar row"><div class=search>'+ic('search')+'<input id=q placeholder="Search PO, supplier or item" aria-label="Search orders" value="'+esc(query)+'" oninput="query=this.value;page=0;table()"></div><select class=right aria-label="Status" onchange="filter=this.value;page=0;render()">'+opt('',view?'All follow-ups':'All open statuses',filter)+opt('due','Follow-ups due',filter)+opt('risk','At risk or missed',filter)+opt('blank','No promise date',filter)+opt('rental','Rental POs',filter)+opt('repair','Repair POs',filter)+labels.map((l,i)=>view&&i===5?'':opt(i,l,filter)).join('')+'</select></div>'
 $('foot').innerHTML='<span>Saved in this browser only · Central time · Backups include all buyers</span><div class=row>'+btn('Backup','download','backUp()','plain')+btn('Restore','history',"$('file').click()",'plain')+btn('Help','','help()','plain')+'</div>';table()}
 let columnFilters={}
@@ -237,6 +318,93 @@ function summaryDate(items,key){
  if(blank)dates.shift()
  return 'Mixed<small>'+fmt(dates[0])+(dates.length>1?' – '+fmt(dates.at(-1)):'')+(blank?' + blank':'')+'</small>'
 }
+function attentionMark(items){
+ const count=items.filter(r=>!r.closed&&(state(r)!==0||due(r))).length
+ if(count<2)return ''
+ const label=count+' open items need attention'
+ return `<span class="attention" role="img" aria-label="${label}" title="${label}">⚠ ${count}</span>`
+}
+const peek=$('quickView')
+let hoverTimer,previewRow,pinned=false,hoverX
+function dismissPreview(restoreFocus=false){
+ clearTimeout(hoverTimer)
+ const button=previewRow?.querySelector('.peekButton')
+ button?.setAttribute('aria-expanded','false')
+ previewRow=null
+ pinned=false
+ peek.hidden=true
+ if(restoreFocus)button?.focus({preventScroll:true})
+}
+function beginHover(event,row){
+ if(event.pointerType!=='mouse'||pinned||!matchMedia('(hover:hover)').matches)return
+ if(previewRow===row)return
+ dismissPreview()
+ hoverX=event.clientX
+ hoverTimer=setTimeout(()=>{
+  if(row.isConnected&&row.matches(':hover')&&!document.querySelector('dialog[open]'))showPreview(row,false)
+ },1500)
+}
+function leaveRow(event){
+ clearTimeout(hoverTimer)
+ if(!pinned&&!peek.contains(event.relatedTarget))dismissPreview()
+}
+function togglePreview(event){
+ event.stopPropagation()
+ const row=event.currentTarget.closest('tr')
+ if(previewRow===row&&pinned)return dismissPreview(true)
+ showPreview(row,true)
+}
+function showPreview(row,manual){
+ dismissPreview()
+ previewRow=row
+ pinned=manual
+ const item=db.rows[row.dataset.id],items=orderItems(item.po)
+ const button=row.querySelector('.peekButton')
+ button.setAttribute('aria-expanded','true')
+ $('peekTitle').textContent='PO '+item.po+' · '+items.length+(items.length===1?' item':' items')
+ $('peekItems').innerHTML=items.map(r=>`<article>
+  <div><strong>${r.line?'Line '+esc(r.line):'Unnumbered'} · ${esc(r.item||'—')}</strong></div>
+  <div class="peekFlags">${badge(r)}${!r.closed&&due(r)?'<span class="pill red">Follow-up due</span>':''}</div>
+  <div class="peekDates"><span>Need by <b>${fmt(r.need)}</b></span>
+  <span>Promised <b>${fmt(r.promise)}</b></span>
+  <span>Follow-up <b>${r.closed?'—':fmt(r.follow)}</b></span></div>
+ </article>`).join('')
+ peek.hidden=false
+ peek.scrollTop=0
+ positionPreview()
+ if(manual)peek.focus({preventScroll:true})
+}
+function positionPreview(){
+ const rect=previewRow.getBoundingClientRect(),above=rect.top,below=innerHeight-rect.bottom
+ if(rect.bottom<=0||rect.top>=innerHeight)return dismissPreview()
+ const button=previewRow.querySelector('.peekButton')
+ const up=above>below
+ const x=pinned?button.getBoundingClientRect().left:hoverX
+ peek.style.left=Math.max(8,Math.min(innerWidth-peek.offsetWidth-8,x-peek.offsetWidth/2))+'px'
+ peek.style.maxHeight=Math.min(innerHeight-16,Math.max(180,Math.max(above,below)-8))+'px'
+ const y=up?rect.top-peek.offsetHeight:rect.bottom
+ peek.style.top=Math.max(8,Math.min(innerHeight-peek.offsetHeight-8,y))+'px'
+}
+peek.onpointerleave=e=>{
+ if(!pinned&&!previewRow?.contains(e.relatedTarget))dismissPreview()
+}
+$('list').addEventListener('pointermove',e=>{if(e.pointerType==='mouse')hoverX=e.clientX})
+document.addEventListener('pointerdown',e=>{
+ if(!peek.contains(e.target)&&!e.target.closest('.peekButton'))dismissPreview()
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')dismissPreview(pinned)
+})
+document.addEventListener('focusin',e=>{
+ if(pinned&&!peek.contains(e.target)&&!e.target.closest('.peekButton'))dismissPreview()
+})
+document.addEventListener('scroll',e=>{
+ if(peek.contains(e.target))return
+ if(pinned)positionPreview()
+ else dismissPreview()
+},true)
+window.addEventListener('resize',()=>dismissPreview())
+window.addEventListener('blur',()=>dismissPreview())
 function orderRow({first:r,items,matched}){
  const i=db.rows.indexOf(r)
  const count=items.length
@@ -244,12 +412,12 @@ function orderRow({first:r,items,matched}){
  const mixed=items.some(item=>state(item)!==state(r))
  const first=items.sort(lineOrder)[0]
  const subtitle=count===1?'':count+' items'+(matched<count?' · '+matched+' matched':'')
- return `<tr data-id="${i}" onclick="detail(${i})">
- <td><strong>${esc(r.po)}</strong>${subtitle?'<small>'+subtitle+'</small>':''}</td>
+ return `<tr data-id="${i}" onpointerenter="beginHover(event,this)" onpointerleave="leaveRow(event)" onclick="detail(${i})">
+ <td><strong>${esc(r.po)}</strong><button class="peekButton" aria-label="Preview PO ${esc(r.po)}" aria-controls="quickView" aria-expanded="false" onclick="togglePreview(event)">Preview</button>${subtitle?'<small>'+subtitle+'</small>':''}</td>
  <td class="clip">${suppliers.size===1?esc(r.supplier):suppliers.size+' suppliers'}</td>
  <td class="clip">${esc(first.item||'—')}${count>1?'<small>+ '+(count-1)+' more</small>':''}</td>
  <td class="${items.some(x=>state(x)===1)?'late':''}">${summaryDate(items,'need')}</td>
- <td>${summaryDate(items,'promise')}</td><td>${mixed?'<span class="pill gray">Mixed</span>':badge(r)}</td>
+ <td>${summaryDate(items,'promise')}</td><td>${mixed?'<span class="pill gray">Mixed</span>':badge(r)}${attentionMark(items)}</td>
  <td>${summaryDate(items,'follow')}</td>
  <td><button class="plain" aria-label="Open order">${ic('next')}</button></td></tr>`
 }
@@ -270,6 +438,7 @@ function selectItem(i){
  detail(i)
 }
 function table(keepInputs=false){
+ dismissPreview()
 let a=view===2?db.log:groupOrders(visible()),cols=view===2?['Report','Date','Added','Updated','Closed']:['PO number','Supplier','Item description','Need by','Promised','Status','Follow-up',''],keys=['po','supplier','item','need','promise','status','follow']
 page=Math.max(0,Math.min(page,Math.ceil(a.length/10)-1))
 if(!keepInputs)$('list').innerHTML='<table><thead><tr>'+cols.map((c,i)=>header(c,keys[i])).join('')+'</tr></thead><tbody></tbody></table>'
@@ -277,8 +446,8 @@ $('list').querySelector('tbody').innerHTML=!a.length?'<tr><td class="empty" cols
 if(view===2)return '<tr>'+[r.name,fmt(r.date),r.added,r.updated,r.closed].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>'
 return orderRow(r)}).join('')
 $('bottom').innerHTML='<div class="row foot muted">'+(a.length?page*10+1+'–'+Math.min(a.length,page*10+10)+' of ':'')+a.length+(view===2?' imports':' POs')+(Object.values(columnFilters).some(v=>v.trim())?btn('Clear column filters','','columnFilters={};page=0;table()','plain'):'')+'<button class=right aria-label=Previous '+(!page?'disabled':'')+' onclick="page--;table()">'+ic('prev')+'</button><button aria-label=Next '+(page*10+10>=a.length?'disabled':'')+' onclick="page++;table()">'+ic('next')+'</button></div>'}
-function modal(title,body){$('modal').innerHTML='<div class="row between"><h2>'+esc(title)+'</h2><button class=plain aria-label=Close onclick="$(\'modal\').close()">'+ic('close')+'</button></div>'+body+'<p id=error role=alert></p>';$('modal').showModal()}
-function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Log contact saves your optional update in the line history. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
+function modal(title,body){dismissPreview();$('modal').innerHTML='<div class="row between"><h2>'+esc(title)+'</h2><button class=plain aria-label=Close onclick="$(\'modal\').close()">'+ic('close')+'</button></div>'+body+'<p id=error role=alert></p>';$('modal').showModal()}
+function help(){modal('Using PO Tracker','<p>Choose Users to filter by the Buyer column from your report. This browser remembers your choice. Anyone can switch buyers. There is no sign-in, access restriction or syncing across browsers. Imports, history, backups and restores cover all buyers.</p><p>Hover for 1.5 seconds or choose Preview to see item dates. The warning triangle counts open items with delivery issues or due follow-ups when two or more need attention. Orders appear once. Filters apply to individual items. The first matching item in sort order places the PO. Open it to see all items for the selected buyer. CSV exports matching items individually. Select a heading to search, or its arrow to sort. Press Enter or Escape to close the search while keeping the filter. Use × to clear it.</p><p>Rental and repair filters look for the words rental, rentals, repair or repairs in PO type, or in the item description when type is blank. Coded types require a descriptive label.</p><p>Import a report to replace the samples. Choose a unique line column for multi-line orders. Match PO numbers exactly and use stable line numbers (numeric leading zeros may differ) to keep notes, follow-ups, weekly settings and contact history. Manually closed lines stay closed. Lines closed by a complete report from this version reopen when reported again. Mapped need-by and promise dates update, including blank promises.</p><p>Overdue means the need-by date has passed. At risk includes promises after the need-by date and missed promises. Unconfirmed lines lack a promise.</p><p>New lines with missing or late promises, missed dates or a need within a week start with a follow-up today. Other lines start seven days before need. Record contact to advance weekly reminders. Draft emails open in your mail app for review.</p><p>Draft email lets you add and edit templates for imported buyers. Select a template to preview it before opening your mail app. Templates are shared in this browser and included in backups. Clear data keeps templates. Restore replaces templates only when the backup contains them. Log contact saves your optional update in the line history. Back up regularly. Clearing browser data or changing devices can remove access to records. Restore by choosing a JSON backup.</p>')}
 const field=(id,l,v,t='text')=>'<label>'+l+'<input id="'+id+'" type="'+t+'" value="'+esc(v)+'"></label>'
 const activityTime=new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Chicago'})
 const shortText=value=>String(value).length>100?String(value).slice(0,99)+'…':String(value)
@@ -304,10 +473,10 @@ function recordChanges(before,row,source,outcome=''){
  const event={at:new Date().toISOString(),source,text:changes.join(' • ')}
  return {...row,activity:[event,...(before?.activity||[])]}
 }
-function commitImport(){
+async function commitImport(){
  const previous=new Map((db.demo?[]:db.rows).map(r=>[id(r),r]))
  const rows=pending.rows.map(row=>recordChanges(previous.get(id(row)),row,'Excel / CSV'))
- if(save({...pending,rows,templates:db.templates||[]}))toast('Import saved · '+pending.log[0].added+' new items · '+pending.log[0].updated+' matched')
+ if(await save({...pending,rows,templates:db.templates||[]}))toast('Import saved · '+pending.log[0].added+' new items · '+pending.log[0].updated+' matched')
 }
 function historyPanel(row){
  const timeline=orderItems(row.po).flatMap(r=>(r.activity||[]).map(e=>({...e,line:r.line})))
@@ -326,9 +495,9 @@ function detail(i){let r=db.rows[i];modal('PO '+r.po,'<div class="detailLayout">
  if(chosen)$('itemPicker').scrollTop=chosen.offsetTop-$('itemPicker').firstElementChild.offsetTop
 }
 function values(i){let r={...db.rows[i],weekly:$('weekly').checked};for(let k of ['need','promise','follow','email','notes'])r[k]=$(k).value.trim();return r}
-function edit(i,a){let r=values(i);if(!r.need||!$('email').checkValidity())return $('error').textContent='Check need-by date and email.';if(a===1){r.closed=!r.closed;delete r.closedByReport}if(a===2){r.last=today();r.follow=r.weekly?add(7):''}const outcome=$('outcome')?.value.trim()||''
+async function edit(i,a){let r=values(i);if(!r.need||!$('email').checkValidity())return $('error').textContent='Check need-by date and email.';if(a===1){r.closed=!r.closed;delete r.closedByReport}if(a===2){r.last=today();r.follow=r.weekly?add(7):''}const outcome=$('outcome')?.value.trim()||''
 if(outcome&&a!==2)return $('error').textContent='Choose Log contact to record the update, or clear the contact update field.'
-let rows=db.rows.slice();rows[i]=recordChanges(db.rows[i],r,a===2?'Follow-up':'Saved edit',outcome);let v=view;if(save({...db,rows})){reset(v);toast(a===2?'Contact recorded · Next follow-up '+fmt(r.follow):'Changes saved')}}
+let rows=db.rows.slice();rows[i]=recordChanges(db.rows[i],r,a===2?'Follow-up':'Saved edit',outcome);let v=view;if(await save({...db,rows})){reset(v);toast(a===2?'Contact recorded · Next follow-up '+fmt(r.follow):'Changes saved')}}
 function standardDraft(r){let subject='Delivery update requested – PO '+r.po+(r.line?' / line '+r.line:''),body='Hello,\n\nCould you confirm the current delivery date for '+(r.item||'the material')+' on PO '+r.po+(r.line?', line '+r.line:'')+'? We need it by '+fmt(r.need)+'. '+(r.promise?'Our current promised date is '+fmt(r.promise)+'. ':'')+(r.promise>r.need?'Can you expedite delivery to meet our need-by date? ':'')+'If shipped, please share tracking details.\n\nThank you,';return {subject,body}}
 let draftRow,editing
 const templates=()=>db.templates||[]
@@ -423,14 +592,12 @@ function editTemplate(i){
  $('templateError').textContent=''
  $('templateEditor').showModal()
 }
-function storeTemplates(items){
- const next={...db,templates:items}
- try{localStorage.setItem(key,JSON.stringify(next))}catch{alert('Could not save templates. Check browser storage.');return false}
- db=next
+async function storeTemplates(items){
+ if(!await writeTracker({...db,templates:items}))return false
  renderTemplates()
  return true
 }
-$('templateForm').onsubmit=event=>{
+$('templateForm').onsubmit=async event=>{
  event.preventDefault()
  const items=templates().slice()
  const owner=$('owner').value
@@ -440,16 +607,16 @@ $('templateForm').onsubmit=event=>{
   return $('templateError').textContent='Choose a different template name for this buyer.'
  const i=editing??items.length
  items[i]=t
- if(!storeTemplates(items))return
+ if(!await storeTemplates(items))return
  $('templateEditor').close()
  if(buyer&&buyer!==owner)$('others').open=true
  previewTemplate(i)
 }
-function removeTemplate(i){
+async function removeTemplate(i){
  const items=templates().slice()
  if(!confirm('Remove “'+items[i].name+'” for '+items[i].owner+'?'))return
  items.splice(i,1)
- if(storeTemplates(items))previewTemplate()
+ if(await storeTemplates(items))previewTemplate()
 }
 function openMail(){
  const address=$('recipient'),subject=$('subject').value,body=$('messageBody').value
@@ -467,14 +634,21 @@ function confirmClear(){
  <p>Download a backup first if you might need these records. Buyer email templates are kept. Your original Excel files will stay unchanged.</p>
  <div class="actions row"><button onclick="$('modal').close()">Cancel</button><button onclick="backUp()">Backup</button><button class="danger right" onclick="clearTracker()">Clear all data</button></div>`)
 }
-function clearTracker(){
+async function clearTracker(){
  // Persist an empty database so startup does not restore sample orders.
- if(!save({rows:[],log:[],templates:templates()}))return
+ if(!await save({rows:[],log:[],templates:templates()}))return
  try{localStorage.removeItem(preferenceKey)}catch{toast('Could not remove buyer preference.')}
  pending=backup=data=sheets=nameFile=undefined
  $('file').value=''
 }
-function backUp(){download('Purchasing-'+today()+'.json',JSON.stringify(db),'application/json')}
+function backUp(){
+ let current
+ try{current=localStorage.getItem(key)}
+ catch{return storageWarning('Cannot read browser storage. No backup was downloaded.')}
+ if(savedSnapshot===undefined)return storageWarning('Could not verify saved orders. No backup was downloaded.')
+ if(current!==savedSnapshot)return staleWarning()
+ download('Purchasing-'+today()+'.json',current??JSON.stringify(db),'application/json')
+}
 function csvOut(){let rows=[['PO','Line','Supplier','Item','Need by','Promised','Status','Follow-up','Email','Notes','Last contact','Weekly'],...visible().map(r=>[r.po,r.line,r.supplier,r.item,r.need,r.promise,labels[state(r)],r.follow,r.email,r.notes,r.last,r.weekly])];download('Open-PO-'+today()+'.csv','\ufeff'+rows.map(row=>row.map(x=>'"'+(/^[\s]*[=+@-]/.test(x)?"'":'')+String(x??'').replaceAll('"','""')+'"').join(',')).join('\r\n'),'text/csv')}
 
 function csv(s){s=s.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');let sep=[',','\t',';'].sort((a,b)=>s.split('\n')[0].split(b).length-s.split('\n')[0].split(a).length)[0],out=[],row=[],v='',q=false
@@ -503,7 +677,7 @@ if(!hasTemplates)backup.templates=templates()
 return modal('Restore backup?',(hasTemplates?'<p>This also replaces all buyer email templates.</p>':'<p>Your current buyer email templates will be kept.</p>')+'<p>Replace all current records with '+backup.rows.length+' saved lines?</p>'+btn('Replace records','','save(backup)','primary'))}
 if(/\.csv$/i.test(f.name)){let s=csv(await f.text());sheets=[{name:'CSV',load:()=>s}]}else if(/\.xls[xm]$/i.test(f.name))sheets=await excel(await f.arrayBuffer());else throw Error('Choose an XLSX, XLSM or CSV report, or JSON backup.')
 if(!sheets.length)throw Error('No worksheets found.');modal('Import open orders','<p>'+esc(f.name)+' · Dates use US month/day or ISO format.</p><div class=grid><label>Worksheet<select id=sheet onchange="loadSheet()">'+sheets.map((s,i)=>opt(i,s.name,0)).join('')+'</select></label><label>Header row<select id=head onchange="mapCols()"></select></label></div><div id=map></div>');loadSheet()
-}catch(e){modal('Cannot read file','<p>'+esc(e.message)+'</p>')}}
+}catch(e){modal('Cannot read file','<p>'+esc(e.message)+'</p><p>'+localHint+'</p>')}}
 async function loadSheet(){try{data=(await sheets[$('sheet').value].load()).filter(x=>x.some(Boolean));if(data.length<2)throw Error('Choose a sheet with headers and data.');let h=data.findIndex(a=>a.some(x=>match('po',x)));$('head').innerHTML=data.slice(0,Math.max(40,h+1)).map((a,i)=>opt(i,(a.sourceRow||i+1)+' · '+a.filter(Boolean).join(' / ').slice(0,65),Math.max(0,h))).join('');mapCols()}catch(e){$('map').innerHTML='';$('error').textContent=e.message}}
 function mappedColumn(k,cols){
  const candidates=cols.map((x,i)=>match(k,x)?i:-1).filter(i=>i>=0)
@@ -550,7 +724,7 @@ return ({'Excel serial':String(46000+n),'Year first':'2027-03-0'+n,'US month fir
 }).join(' | '))
 return {text:out.join('\n'),headers:active.map(f=>(f.i+1)+' • '+(rows[h][f.i]||'(blank)')).join('\n')}
 }
-function startDiagnostics(){modal('Check a spreadsheet','<p>Choose your Excel or CSV report, confirm the header row and column mappings, then select <b>Diagnostics</b>. You can review errors and download a summary before importing any lines.</p><div class=actions>'+btn('Choose report','upload',"$(&quot;file&quot;).click()",'primary'))}
+function startDiagnostics(){modal('Check a spreadsheet','<p>Choose your Excel or CSV report, confirm the header row and column mappings, then select <b>Diagnostics</b>. You can review errors and download a summary before importing any lines.</p><div class=actions id=chooseDiagnostic>'+btn('Choose report','upload',"$(&quot;file&quot;).click()",'primary'))}
 function diagnose(){
 let mapping=Object.fromEntries(Object.keys(specs).map(k=>[k,+$('m'+k).value])),r=reportFor(data,head,mapping),m=$('modal')
 let saved=document.createDocumentFragment();while(m.firstChild)saved.append(m.firstChild)
@@ -689,9 +863,60 @@ function review(){
   $('error').scrollIntoView({block:'nearest'})
  }
 }
-$('file').onchange=e=>{readFile(e.target.files[0]);e.target.value=''}
-document.ondragover=e=>{e.preventDefault();$('drop')?.classList.add('drag')}
-document.ondragleave=e=>{if(!e.relatedTarget)$('drop')?.classList.remove('drag')}
-document.ondrop=e=>{e.preventDefault();$('drop')?.classList.remove('drag');if(!$('modal').open)readFile(e.dataTransfer.files[0])}
+function intakeWarning(message){
+ $('fileMessage').textContent=message
+ if(!$('fileNotice').open)$('fileNotice').showModal()
+}
+const localHint='Save or download the report to your device, then choose Import Excel.'
+async function intake(files){
+ if(document.querySelector('dialog[open]')){
+  intakeWarning('File not opened. Finish or close the current dialog first. Your work is still here.')
+  return
+ }
+ if(files.length>1)return intakeWarning('Choose one report at a time. Nothing was imported.')
+ const file=files[0]
+ if(!(file instanceof File))return intakeWarning('No file received. Links and folders cannot be imported. '+localHint)
+ if(!file.size)return intakeWarning('The file is empty or unavailable. '+localHint)
+ if(!/\.(xlsx|xlsm|csv|json)$/i.test(file.name))return intakeWarning('Unsupported file. Choose an XLSX, XLSM or CSV report, or a JSON backup. '+localHint)
+ $('reading').showModal()
+ try{await readFile(file)}
+ finally{$('reading').close()}
+}
+$('file').onchange=e=>{
+ const files=Array.from(e.target.files)
+ e.target.value=''
+ if(!files.length)return
+ if($('chooseDiagnostic'))$('modal').close()
+ intake(files)
+}
+function atDropZone(e){
+ const zone=$('drop')
+ return zone&&zone.contains(e.target)&&!document.querySelector('dialog[open]')
+}
+function clearDrag(){$('drop')?.classList.remove('drag')}
+document.ondragover=e=>{
+ e.preventDefault()
+ const inside=!!atDropZone(e)
+ $('drop')?.classList.toggle('drag',inside)
+ if(e.dataTransfer)e.dataTransfer.dropEffect='copy'
+}
+document.ondragleave=e=>{
+ if(!$('drop')?.contains(e.relatedTarget))clearDrag()
+}
+document.ondragend=clearDrag
+document.ondrop=e=>{
+ e.preventDefault()
+ clearDrag()
+ if(document.querySelector('dialog[open]'))return intake([])
+ if(!atDropZone(e))return intakeWarning('Drop one file inside the green report area on Purchase orders, or choose Import Excel.')
+ // Read browser-provided files synchronously, before drop access expires.
+ try{
+  const transfer=e.dataTransfer
+  const files=Array.from(transfer?.files||[])
+  const items=Array.from(transfer?.items||[]).filter(item=>item.kind==='file')
+  if(!files.length||items.length>files.length)return intake(items.map(item=>item.getAsFile()))
+  intake(files)
+ }catch{intakeWarning('The dropped file could not be read. '+localHint)}
+}
 let day=today();setInterval(()=>{currentDate=localDate.format(new Date());if(day!==today()){day=today();render()}},60000);render()
 </script></html>
